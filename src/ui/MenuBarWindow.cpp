@@ -74,7 +74,7 @@ void MenuBarWindow::Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsD
 
 void MenuBarWindow::Configure(bool enabled, bool reserveTop, HMONITOR monitor, float dpiScale,
                               const Theme& theme, bool trayCollapsed,
-                              const std::vector<std::wstring>& pinnedTrayApps) {
+                              const std::vector<std::wstring>& pinnedTrayApps, float widthPercent) {
     m_enabled = enabled;
     m_reserveTop = reserveTop;
     m_monitor = monitor ? monitor : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -82,6 +82,7 @@ void MenuBarWindow::Configure(bool enabled, bool reserveTop, HMONITOR monitor, f
     m_theme = theme;
     m_trayCollapsed = trayCollapsed;
     m_pinnedTrayApps = pinnedTrayApps;
+    m_widthPercent = mathx::Clamp(widthPercent, 40.0f, 100.0f);
 
     if (!m_hwnd) return;
 
@@ -97,7 +98,10 @@ void MenuBarWindow::Configure(bool enabled, bool reserveTop, HMONITOR monitor, f
     GetMonitorInfoW(m_monitor, &mi);
     m_monLeftPx = mi.rcMonitor.left;
     m_monTopPx = mi.rcMonitor.top;
-    m_widthPx = std::max(320, static_cast<int>(mi.rcMonitor.right - mi.rcMonitor.left));
+    const int monitorW = std::max(320, static_cast<int>(mi.rcMonitor.right - mi.rcMonitor.left));
+    m_widthPx = std::max(320, static_cast<int>(std::lround(monitorW * (m_widthPercent / 100.0f))));
+    m_widthPx = std::min(m_widthPx, monitorW);
+    m_barLeftPx = m_monLeftPx + (monitorW - m_widthPx) / 2;  // 百分比 <100 时居中
     m_heightPx = std::max(24, static_cast<int>(std::lround(kBarHeightDip * m_dpiScale)));
     m_widthDip = static_cast<float>(m_widthPx) / m_dpiScale;
 
@@ -111,7 +115,7 @@ void MenuBarWindow::Configure(bool enabled, bool reserveTop, HMONITOR monitor, f
     m_smallBadgeFmt =
         m_glass.CreateTextFormat(9.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false);
 
-    SetWindowPos(m_hwnd, HWND_TOPMOST, m_monLeftPx, m_monTopPx, m_widthPx, m_heightPx,
+    SetWindowPos(m_hwnd, HWND_TOPMOST, m_barLeftPx, m_monTopPx, m_widthPx, m_heightPx,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
 
     if (m_reserveTop) {
@@ -217,8 +221,12 @@ void MenuBarWindow::RegisterTopAppBar() {
     }
     abd.uEdge = ABE_TOP;
     abd.rc = mi.rcMonitor;
+    abd.rc.left = m_barLeftPx;
+    abd.rc.right = m_barLeftPx + m_widthPx;
     abd.rc.bottom = abd.rc.top + m_heightPx;
     SHAppBarMessage(ABM_QUERYPOS, &abd);
+    abd.rc.left = m_barLeftPx;
+    abd.rc.right = m_barLeftPx + m_widthPx;
     abd.rc.bottom = abd.rc.top + m_heightPx;
     SHAppBarMessage(ABM_SETPOS, &abd);
 }
@@ -786,7 +794,7 @@ void MenuBarWindow::ShowGoMenu(int screenX, int screenY) {
 
 void MenuBarWindow::HandleItemClick(const BarHitItem& item, bool rightClick) {
     const float anchorCenterDipX = item.xDip + item.wDip * 0.5f;
-    const int anchorX = m_monLeftPx + static_cast<int>(std::lround(anchorCenterDipX * m_dpiScale));
+    const int anchorX = m_barLeftPx + static_cast<int>(std::lround(anchorCenterDipX * m_dpiScale));
     const int anchorY = m_monTopPx + m_heightPx + static_cast<int>(std::lround(4.0f * m_dpiScale));
 
     switch (item.id) {

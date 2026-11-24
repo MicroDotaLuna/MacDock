@@ -543,7 +543,7 @@ void DockWindow::ApplyTaskbarMode() {
 
 void DockWindow::ApplySuiteModules() {
     m_menuBar.Configure(m_config.menuBarEnabled, m_config.menuBarReserveTop, m_monitor, m_dpiScale, m_theme,
-                        m_config.menuBarTrayCollapsed, m_config.pinnedTrayApps);
+                        m_config.menuBarTrayCollapsed, m_config.pinnedTrayApps, m_config.menuBarWidthPercent);
     m_dynamicIsland.Configure(m_config.dynamicIslandEnabled, m_config.islandStyle,
                               m_config.islandNotifications, m_monitor, m_dpiScale, m_theme,
                               m_config.menuBarEnabled);
@@ -614,6 +614,7 @@ void DockWindow::ApplyLiveConfig(const DockConfig& updated, bool persist) {
                               (updated.spotlightHotkey != m_config.spotlightHotkey) ||
                               (updated.menuBarEnabled != m_config.menuBarEnabled) ||
                               (updated.menuBarReserveTop != m_config.menuBarReserveTop) ||
+                              (std::fabs(updated.menuBarWidthPercent - m_config.menuBarWidthPercent) > 0.01f) ||
                               (updated.desktopWidgetsEnabled != m_config.desktopWidgetsEnabled) ||
                               (updated.weatherCity != m_config.weatherCity) ||
                               WidgetsChanged(updated.widgets, m_config.widgets) ||

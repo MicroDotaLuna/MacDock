@@ -30,6 +30,7 @@ constexpr int kCtrlCornerRadius = 103;
 constexpr int kCtrlBlurRadius = 104;
 constexpr int kCtrlGlassOpacity = 105;
 constexpr int kCtrlStageMaxGroups = 106;
+constexpr int kCtrlMenuBarWidth = 107;
 
 // Segments
 constexpr int kCtrlDockPosition = 201;
@@ -307,6 +308,7 @@ void SettingsWindow::BuildLayout() {
         addToggle(kCtrlNotifBanners, L"右上角菜单栏弹出通知横幅（当关闭灵动岛通知独占时生效）");
         addToggle(kCtrlMenuBarEnabled, L"启用顶部毛玻璃菜单栏（白色后台运行图标 + 内嵌电量百分比电池）");
         addToggle(kCtrlMenuBarReserve, L"为顶部菜单栏预留 28px 工作区（防止最大化窗口遮挡）");
+        addSlider(kCtrlMenuBarWidth, L"菜单栏长度（屏宽 %）", 40.0f, 100.0f, 1.0f);
         endCard(c0);
 
         addActionPair(kCtrlOpenControlCenter, L"打开液态玻璃控制中心", true, kCtrlOpenNotifCenter,
@@ -477,6 +479,7 @@ float SettingsWindow::GetSliderValue(int id) const {
         case kCtrlBlurRadius: return m_config.blurRadius;
         case kCtrlGlassOpacity: return m_config.glassOpacity;
         case kCtrlStageMaxGroups: return static_cast<float>(m_config.stageManagerMaxGroups);
+        case kCtrlMenuBarWidth: return m_config.menuBarWidthPercent;
         default: return 0.0f;
     }
 }
@@ -489,6 +492,7 @@ void SettingsWindow::SetSliderValue(int id, float value, bool persist) {
         case kCtrlBlurRadius: m_config.blurRadius = value; break;
         case kCtrlGlassOpacity: m_config.glassOpacity = value; break;
         case kCtrlStageMaxGroups: m_config.stageManagerMaxGroups = static_cast<int>(std::lround(value)); break;
+        case kCtrlMenuBarWidth: m_config.menuBarWidthPercent = value; break;
         default: return;
     }
     if (m_callbacks.onConfigChanged) m_callbacks.onConfigChanged(m_config, persist);
@@ -510,6 +514,9 @@ std::wstring SettingsWindow::FormatSliderValue(int id, float value) const {
             break;
         case kCtrlStageMaxGroups:
             swprintf_s(buf, L"%.0f 组", value);
+            break;
+        case kCtrlMenuBarWidth:
+            swprintf_s(buf, L"%.0f%%", value);
             break;
         default:
             break;

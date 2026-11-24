@@ -298,14 +298,19 @@ IconBitmap TrayBridge::MakeMonochromeMenuIcon(const IconBitmap& src, bool pureWh
 }
 
 std::vector<BackgroundTrayApp> TrayBridge::EnumerateBackgroundApps(size_t maxCount) {
-    // 1. 采集当前系统全部存活进程快照（pathLower -> (pid, realExePath)）
+    // v3.3 修复：以“真实运行中的进程快照”为驱动源，托盘注册表 / UIA 仅作为补充信号。
+    // 旧实现以 HKCU\Control Panel\NotifyIconSettings 注册表为白名单（外层循环枚举其子键），
+    // Win10/11 上大量后台程序并未在该键登记，导致“获取不到后台运行的软件”。
+    // 新实现保证凡是有窗口或注册了托盘的第三方 GUI 程序都能被可靠枚举出来。
+
     struct ProcInfo {
         DWORD pid = 0;
         std::wstring exePath;
+        std::wstring nameLower;  // 含扩展名的小写文件名
     };
-    std::unordered_map<std::wstring, ProcInfo> runningByPath;
-    std::unordered_map<std::wstring, ProcInfo> runningByName;
+    std::vector<ProcInfo> candidates;
 
+    // ---- 1. 进程快照：所有非系统、可定位路径的运行中进程 ----
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap != INVALID_HANDLE_VALUE) {
         PROCESSENTRY32W pe{};
@@ -314,7 +319,7 @@ std::vector<BackgroundTrayApp> TrayBridge::EnumerateBackgroundApps(size_t maxCou
             do {
                 if (pe.th32ProcessID <= 4) continue;
                 const std::wstring nameLower = AppResolver::NormalizeLower(pe.szExeFile);
-                if (IsSystemNoiseProcess(nameLower)) continue;
+                if (nameLower.empty() || IsSystemNoiseProcess(nameLower)) continue;
 
                 std::wstring fullPath;
                 if (HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID)) {
@@ -323,22 +328,21 @@ std::vector<BackgroundTrayApp> TrayBridge::EnumerateBackgroundApps(size_t maxCou
                     if (QueryFullProcessImageNameW(hp, 0, buf, &sz)) fullPath = buf;
                     CloseHandle(hp);
                 }
-                if (!fullPath.empty()) {
-                    const std::wstring pathLower = AppResolver::NormalizeLower(fullPath);
-                    if (pathLower.find(L"\\windows\\system32\\") != std::wstring::npos ||
-                        pathLower.find(L"\\windows\\systemapps\\") != std::wstring::npos ||
-                        pathLower.find(L"\\windows\\immersivecontrolpanel\\") != std::wstring::npos) {
-                        continue;
-                    }
-                    runningByPath.emplace(pathLower, ProcInfo{pe.th32ProcessID, fullPath});
-                    runningByName.emplace(nameLower, ProcInfo{pe.th32ProcessID, fullPath});
+                if (fullPath.empty()) continue;  // 受保护进程拿不到路径，跳过以免显示错误图标
+
+                const std::wstring pathLower = AppResolver::NormalizeLower(fullPath);
+                if (pathLower.find(L"\\windows\\system32\\") != std::wstring::npos ||
+                    pathLower.find(L"\\windows\\systemapps\\") != std::wstring::npos ||
+                    pathLower.find(L"\\windows\\immersivecontrolpanel\\") != std::wstring::npos) {
+                    continue;
                 }
+                candidates.push_back({pe.th32ProcessID, fullPath, nameLower});
             } while (Process32NextW(snap, &pe));
         }
         CloseHandle(snap);
     }
 
-    // 2. 采集每个 PID 对应的顶层窗口（可见或隐藏主窗口），用于点击时瞬间唤起
+    // ---- 2. 窗口信号：pid -> 可用于唤起的主窗口（有标题、非 ToolWindow、无 Owner）----
     std::unordered_map<DWORD, HWND> pidToMainHwnd;
     EnumWindows(
         [](HWND hwnd, LPARAM lp) -> BOOL {
@@ -360,81 +364,141 @@ std::vector<BackgroundTrayApp> TrayBridge::EnumerateBackgroundApps(size_t maxCou
         },
         reinterpret_cast<LPARAM>(&pidToMainHwnd));
 
-    // 3. 交叉比对 HKCU\Control Panel\NotifyIconSettings 注册表，锁定所有真实注册了系统托盘的后台运行应用
-    std::vector<BackgroundTrayApp> result;
-    std::unordered_set<std::wstring> seenPaths;
-
-    HKEY hNotify = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings", 0, KEY_READ, &hNotify) ==
-        ERROR_SUCCESS) {
-        wchar_t subName[128]{};
-        for (DWORD idx = 0;; ++idx) {
-            DWORD subLen = ARRAYSIZE(subName);
-            if (RegEnumKeyExW(hNotify, idx, subName, &subLen, nullptr, nullptr, nullptr, nullptr) !=
-                ERROR_SUCCESS) {
-                break;
-            }
-            HKEY sub = nullptr;
-            if (RegOpenKeyExW(hNotify, subName, 0, KEY_READ, &sub) != ERROR_SUCCESS) continue;
-
-            wchar_t exeBuf[MAX_PATH * 2]{};
-            DWORD cbExe = sizeof(exeBuf);
-            wchar_t tipBuf[256]{};
-            DWORD cbTip = sizeof(tipBuf);
-            RegQueryValueExW(sub, L"ExecutablePath", nullptr, nullptr, reinterpret_cast<BYTE*>(exeBuf),
-                             &cbExe);
-            RegQueryValueExW(sub, L"InitialTooltip", nullptr, nullptr, reinterpret_cast<BYTE*>(tipBuf),
-                             &cbTip);
-            RegCloseKey(sub);
-
-            if (!exeBuf[0]) continue;
-            const std::wstring normExe = NormalizeNotifyExecutablePath(exeBuf);
-            const std::wstring normLower = AppResolver::NormalizeLower(normExe);
-            const std::wstring fileNameLower =
-                AppResolver::NormalizeLower(std::filesystem::path(normExe).filename().wstring());
-            if (IsSystemNoiseProcess(fileNameLower)) continue;
-
-            const ProcInfo* piPtr = nullptr;
-            if (auto itPath = runningByPath.find(normLower); itPath != runningByPath.end()) {
-                piPtr = &itPath->second;
-            } else if (auto itName = runningByName.find(fileNameLower); itName != runningByName.end()) {
-                piPtr = &itName->second;
-            }
-            if (!piPtr) continue;
-
-            const ProcInfo& pi = *piPtr;
-            const std::wstring key = AppResolver::NormalizeLower(pi.exePath);
-            if (!seenPaths.insert(key).second) continue;
-
-            BackgroundTrayApp app;
-            app.exePath = pi.exePath;
-            app.pid = pi.pid;
-            app.tooltip = tipBuf;
-            app.pinKey = ComputeTrayPinKey(pi.exePath);
-            app.name = CleanTrayFriendlyName(pi.exePath, tipBuf);
-            if (auto hwIt = pidToMainHwnd.find(pi.pid); hwIt != pidToMainHwnd.end()) {
-                app.mainHwnd = hwIt->second;
-            }
-
-            {
-                std::lock_guard<std::mutex> lock(g_iconCacheMutex);
-                auto cIt = g_bgIconCache.find(key);
-                if (cIt == g_bgIconCache.end()) {
-                    CachedBgIcon ci;
-                    ci.color = IconExtractor::Extract(pi.exePath, 64);
-                    ci.monoWhite = MakeMonochromeMenuIcon(ci.color, true);
-                    ci.monoDark = MakeMonochromeMenuIcon(ci.color, false);
-                    cIt = g_bgIconCache.emplace(key, std::move(ci)).first;
+    // ---- 3. 注册表信号：真正注册过系统托盘的 exe 文件名 -> 初始提示文本 ----
+    std::unordered_map<std::wstring, std::wstring> notifyTips;
+    {
+        HKEY hNotify = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings", 0, KEY_READ, &hNotify) ==
+            ERROR_SUCCESS) {
+            wchar_t subName[128]{};
+            for (DWORD idx = 0;; ++idx) {
+                DWORD subLen = ARRAYSIZE(subName);
+                if (RegEnumKeyExW(hNotify, idx, subName, &subLen, nullptr, nullptr, nullptr, nullptr) !=
+                    ERROR_SUCCESS) {
+                    break;
                 }
-                app.colorIcon = cIt->second.color;
-                app.monoWhiteIcon = cIt->second.monoWhite;
-                app.monoDarkIcon = cIt->second.monoDark;
+                HKEY sub = nullptr;
+                if (RegOpenKeyExW(hNotify, subName, 0, KEY_READ, &sub) != ERROR_SUCCESS) continue;
+                wchar_t exeBuf[MAX_PATH * 2]{};
+                DWORD cbExe = sizeof(exeBuf);
+                wchar_t tipBuf[256]{};
+                DWORD cbTip = sizeof(tipBuf);
+                RegQueryValueExW(sub, L"ExecutablePath", nullptr, nullptr, reinterpret_cast<BYTE*>(exeBuf),
+                                 &cbExe);
+                RegQueryValueExW(sub, L"InitialTooltip", nullptr, nullptr, reinterpret_cast<BYTE*>(tipBuf),
+                                 &cbTip);
+                RegCloseKey(sub);
+                if (!exeBuf[0]) continue;
+                const std::wstring normExe = NormalizeNotifyExecutablePath(exeBuf);
+                const std::wstring fileNameLower =
+                    AppResolver::NormalizeLower(std::filesystem::path(normExe).filename().wstring());
+                if (fileNameLower.empty() || IsSystemNoiseProcess(fileNameLower)) continue;
+                auto it = notifyTips.find(fileNameLower);
+                if (it == notifyTips.end() || (it->second.empty() && tipBuf[0])) {
+                    notifyTips[fileNameLower] = tipBuf;
+                }
             }
-
-            result.push_back(std::move(app));
-            if (result.size() >= maxCount) break;
+            RegCloseKey(hNotify);
         }
-        RegCloseKey(hNotify);
+    }
+
+    // ---- 4. UIA 托盘信号：系统托盘里实际展示的图标名称（原生托盘被隐藏时可能为空）----
+    const std::vector<TrayIconEntry> trayEntries = EnumerateTrayIcons();
+    auto meaningfulToken = [](const std::wstring& s) {
+        if (s.empty()) return false;
+        if (s.size() >= 3) return true;
+        for (wchar_t c : s) {
+            if (c > 0x7F) return true;  // 中文等双字节词（如“微信”）两个字符也算有效
+        }
+        return false;
+    };
+    auto containsToken = [&](const std::wstring& hay, const std::wstring& needle) {
+        return meaningfulToken(needle) && hay.find(needle) != std::wstring::npos;
+    };
+    auto matchTrayName = [&](const std::wstring& friendlyLower, const std::wstring& stemLower) -> std::wstring {
+        for (const auto& t : trayEntries) {
+            const std::wstring tn = AppResolver::NormalizeLower(t.name);
+            const std::wstring ta = AppResolver::NormalizeLower(t.automationId);
+            if ((!friendlyLower.empty() &&
+                 (containsToken(tn, friendlyLower) || containsToken(friendlyLower, tn))) ||
+                containsToken(tn, stemLower) || containsToken(ta, stemLower)) {
+                return t.name;
+            }
+        }
+        return {};
+    };
+
+    // ---- 5. 以进程为驱动融合信号，构造候选并打分 ----
+    struct Scored {
+        BackgroundTrayApp app;
+        int score = 0;
+    };
+    std::vector<Scored> scored;
+    scored.reserve(candidates.size());
+
+    for (const auto& pi : candidates) {
+        const std::filesystem::path p(pi.exePath);
+        std::wstring stem = p.stem().wstring();
+        const size_t dash = stem.find(L'-');
+        if (dash != std::wstring::npos && dash >= 3 && dash + 1 < stem.size() &&
+            stem[dash + 1] >= L'0' && stem[dash + 1] <= L'9') {
+            stem = stem.substr(0, dash);
+        }
+        const std::wstring stemLower = AppResolver::NormalizeLower(stem);
+
+        const auto hwIt = pidToMainHwnd.find(pi.pid);
+        const bool hasWindow = hwIt != pidToMainHwnd.end();
+        const auto tipIt = notifyTips.find(pi.nameLower);
+        const bool registered = tipIt != notifyTips.end();
+        const std::wstring friendlyLower =
+            AppResolver::NormalizeLower(CleanTrayFriendlyName(pi.exePath, L""));
+        const std::wstring trayName = matchTrayName(friendlyLower, stemLower);
+        const bool inTray = !trayName.empty();
+
+        // 无任何“正在运行的应用”信号的服务型进程不展示
+        if (!hasWindow && !registered && !inTray) continue;
+
+        BackgroundTrayApp app;
+        app.exePath = pi.exePath;
+        app.pid = pi.pid;
+        app.pinKey = ComputeTrayPinKey(pi.exePath);
+        app.tooltip = registered ? tipIt->second : (inTray ? trayName : L"");
+        app.mainHwnd = hasWindow ? hwIt->second : nullptr;
+        app.name = CleanTrayFriendlyName(pi.exePath, app.tooltip);
+
+        const int score = (hasWindow ? 2 : 0) + (registered ? 1 : 0) + (inTray ? 1 : 0);
+        scored.push_back({std::move(app), score});
+    }
+
+    // 有窗口 / 多信号的实例优先，便于同 exe 多实例去重时保留最能唤起的那个
+    std::stable_sort(scored.begin(), scored.end(),
+                     [](const Scored& a, const Scored& b) { return a.score > b.score; });
+
+    std::vector<BackgroundTrayApp> result;
+    result.reserve(std::min(scored.size(), maxCount));
+    std::unordered_set<std::wstring> seenPaths;
+    for (auto& s : scored) {
+        const std::wstring key = AppResolver::NormalizeLower(s.app.exePath);
+        if (!seenPaths.insert(key).second) continue;
+
+        // 图标按 exe 路径缓存，避免每次刷新重复解码
+        {
+            std::lock_guard<std::mutex> lock(g_iconCacheMutex);
+            auto cIt = g_bgIconCache.find(key);
+            if (cIt == g_bgIconCache.end()) {
+                CachedBgIcon ci;
+                ci.color = IconExtractor::Extract(s.app.exePath, 64);
+                ci.monoWhite = MakeMonochromeMenuIcon(ci.color, true);
+                ci.monoDark = MakeMonochromeMenuIcon(ci.color, false);
+                cIt = g_bgIconCache.emplace(key, std::move(ci)).first;
+            }
+            s.app.colorIcon = cIt->second.color;
+            s.app.monoWhiteIcon = cIt->second.monoWhite;
+            s.app.monoDarkIcon = cIt->second.monoDark;
+        }
+
+        result.push_back(std::move(s.app));
+        if (result.size() >= maxCount) break;
     }
 
     std::sort(result.begin(), result.end(),

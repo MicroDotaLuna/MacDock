@@ -1,0 +1,14 @@
+{
+  "cmake.generator": "Ninja",
+  "cmake.buildDirectory": "${workspaceFolder}/build/${buildType}",
+  "cmake.configureSettings": {
+    "CMAKE_BUILD_TYPE": "Debug"
+  },
+  "cmake.sourceDirectory": "${workspaceFolder}",
+  "files.exclude": {
+    "**/build": true,
+    "**/dist": true
+  },
+  "C_Cpp.default.cppStandard": "c++20",
+  "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools"
+}

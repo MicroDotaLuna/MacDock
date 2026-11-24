@@ -51,7 +51,8 @@ public:
     void Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsDevice& gfx,
                     ContextMenuWindow& contextMenu, Callbacks callbacks);
     void Configure(bool enabled, bool reserveTop, HMONITOR monitor, float dpiScale, const Theme& theme,
-                   bool trayCollapsed = false, const std::vector<std::wstring>& pinnedTrayApps = {});
+                   bool trayCollapsed = false, const std::vector<std::wstring>& pinnedTrayApps = {},
+                   float widthPercent = 100.0f);
     void SyncTrayPreferences(bool trayCollapsed, const std::vector<std::wstring>& pinnedTrayApps);
     void ApplyTheme(const Theme& theme);
     void SetActiveAppName(const std::wstring& appName);
@@ -128,9 +129,11 @@ private:
     Theme m_theme{};
     int m_monLeftPx = 0;
     int m_monTopPx = 0;
+    int m_barLeftPx = 0;   // 菜单栏实际屏幕左边缘（宽度百分比 <100 时居中偏移）
     int m_widthPx = 1920;
     int m_heightPx = 28;
     float m_widthDip = 1920.0f;
+    float m_widthPercent = 100.0f;
 
     std::wstring m_activeAppName = L"桌面";
     std::wstring m_clockText;

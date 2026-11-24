@@ -85,6 +85,7 @@ struct DockConfig {
     // ---- 顶部菜单栏、后台托盘固定/收缩与自有通知中心 ----
     bool menuBarEnabled = true;             // 顶部 macOS 毛玻璃菜单栏（展示当前账户头像与原色后台应用图标）
     bool menuBarReserveTop = false;         // 菜单栏通过 AppBar 预留顶部 28px 工作区
+    float menuBarWidthPercent = 100.0f;     // 菜单栏宽度占屏幕宽度百分比（40~100，100 为全宽，缩小后居中显示）
     bool menuBarTrayCollapsed = false;      // 顶部菜单栏后台应用收缩状态（收缩时仅展示固定项）
     std::vector<std::wstring> pinnedTrayApps;  // 固定在顶部菜单栏的后台应用标识（小写 exe 文件名或规范路径）
     bool showNotificationBanners = true;    // MacDock 自有右上角液态玻璃通知横幅弹窗

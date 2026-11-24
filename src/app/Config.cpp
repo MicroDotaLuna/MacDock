@@ -224,6 +224,7 @@ DockConfig DockConfig::LoadOrCreateDefault() {
 
     cfg.menuBarEnabled = ReadBoolOr(root, L"menuBarEnabled", cfg.menuBarEnabled);
     cfg.menuBarReserveTop = ReadBoolOr(root, L"menuBarReserveTop", cfg.menuBarReserveTop);
+    cfg.menuBarWidthPercent = ReadFloatOr(root, L"menuBarWidthPercent", cfg.menuBarWidthPercent, 40.0f, 100.0f);
     cfg.menuBarTrayCollapsed = ReadBoolOr(root, L"menuBarTrayCollapsed", cfg.menuBarTrayCollapsed);
     if (root.HasKey(L"pinnedTrayApps")) {
         const auto val = root.Lookup(L"pinnedTrayApps");
@@ -399,6 +400,7 @@ bool DockConfig::Save() const {
 
     root.Insert(L"menuBarEnabled", JsonValue::CreateBooleanValue(menuBarEnabled));
     root.Insert(L"menuBarReserveTop", JsonValue::CreateBooleanValue(menuBarReserveTop));
+    root.Insert(L"menuBarWidthPercent", JsonValue::CreateNumberValue(menuBarWidthPercent));
     root.Insert(L"menuBarTrayCollapsed", JsonValue::CreateBooleanValue(menuBarTrayCollapsed));
     {
         JsonArray ptArr;
