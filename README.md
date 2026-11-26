@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/og-cover.jpg" alt="WIN DOCK v3.2" width="100%" />
+
 
 # WIN DOCK v3.2
 
