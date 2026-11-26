@@ -50,10 +50,7 @@ void AppendIfValid(std::vector<DockItemConfig>& list, const std::wstring& name, 
 
 DockConfig CreateDefaultConfig() {
     DockConfig cfg;
-    cfg.quickNote =
-        L"欢迎使用 MacDock v3.1（开发者：爱运动的Cc）\n"
-        L"• 直接点击本桌面便签即可打字/中文输入/粘贴编辑\n"
-        L"• Alt+Space 打开启动台搜索应用；点击 Dock 音乐可调起网易云或自定义播放器";
+    cfg.quickNote.clear();
     cfg.widgets = DockConfig::DefaultWidgets();
 
     AppendIfValid(cfg.pinned, L"访达 (资源管理器)", L"%WINDIR%\\explorer.exe");
@@ -115,7 +112,8 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     }
 
     DockConfig cfg;
-    cfg.configVersion = static_cast<int>(ReadFloatOr(root, L"configVersion", 4.0f, 1.0f, 100.0f));
+    const int loadedVersion = static_cast<int>(ReadFloatOr(root, L"configVersion", 4.0f, 1.0f, 100.0f));
+    cfg.configVersion = 5;
     cfg.iconSize = ReadFloatOr(root, L"iconSize", cfg.iconSize, 28.0f, 96.0f);
     cfg.magnification = ReadFloatOr(root, L"magnification", cfg.magnification, 1.0f, 2.5f);
     cfg.sigmaIcons = ReadFloatOr(root, L"sigmaIcons", cfg.sigmaIcons, 0.8f, 3.0f);
@@ -133,16 +131,40 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     cfg.hideRevealDelayMs = ReadFloatOr(root, L"hideRevealDelayMs", cfg.hideRevealDelayMs, 0.0f, 1000.0f);
 
     cfg.dockTheme = ReadStringOr(root, L"dockTheme", cfg.dockTheme);
-    if (cfg.dockTheme != L"sequoia_glass" && cfg.dockTheme != L"obsidian_noir" &&
-        cfg.dockTheme != L"pearl_frost" && cfg.dockTheme != L"aurora_neon" &&
-        cfg.dockTheme != L"minimal_float") {
-        cfg.dockTheme = L"sequoia_glass";
+    if (cfg.dockTheme != L"mica" && cfg.dockTheme != L"acrylic" &&
+        cfg.dockTheme != L"solid") {
+        cfg.dockTheme = L"mica";
+    }
+    cfg.themeMode = ReadStringOr(root, L"themeMode", cfg.themeMode);
+    if (cfg.themeMode != L"auto" && cfg.themeMode != L"light" && cfg.themeMode != L"dark") {
+        cfg.themeMode = L"auto";
+    }
+    cfg.useCustomColor = ReadBoolOr(root, L"useCustomColor", cfg.useCustomColor);
+    cfg.appearanceColor = static_cast<uint32_t>(ReadFloatOr(root, L"appearanceColor", 0xE6E6EC, 0.0f, 0xFFFFFF));
+    if (cfg.appearanceColor == 0) {
+        cfg.appearanceColor = 0xE6E6EC;
+        cfg.useCustomColor = false;
     }
     cfg.indicatorStyle = ReadStringOr(root, L"indicatorStyle", cfg.indicatorStyle);
     if (cfg.indicatorStyle != L"dot" && cfg.indicatorStyle != L"pill" && cfg.indicatorStyle != L"none") {
         cfg.indicatorStyle = L"dot";
     }
     cfg.useMacSystemIcons = ReadBoolOr(root, L"useMacSystemIcons", cfg.useMacSystemIcons);
+    cfg.useWhiteSurIcons = ReadBoolOr(root, L"useWhiteSurIcons", cfg.useWhiteSurIcons);
+    if (loadedVersion < 5) {
+        cfg.useMacSystemIcons = false;
+        cfg.useWhiteSurIcons = false;
+    }
+    cfg.trayIconSize = ReadFloatOr(root, L"trayIconSize", cfg.trayIconSize, 12.0f, 28.0f);
+    cfg.trayIconCorner = ReadFloatOr(root, L"trayIconCorner", cfg.trayIconCorner, 0.0f, 10.0f);
+    cfg.trayEntryCustomIcon = ReadStringOr(root, L"trayEntryCustomIcon", L"");
+    cfg.trayCustomScale = ReadFloatOr(root, L"trayCustomScale", cfg.trayCustomScale, 0.4f, 2.0f);
+    cfg.trayCustomCorner = ReadFloatOr(root, L"trayCustomCorner", cfg.trayCustomCorner, 0.0f, 16.0f);
+    cfg.themeScheduleEnabled = ReadBoolOr(root, L"themeScheduleEnabled", cfg.themeScheduleEnabled);
+    cfg.themeLightMinutes = static_cast<int>(
+        ReadFloatOr(root, L"themeLightMinutes", static_cast<float>(cfg.themeLightMinutes), 0.0f, 1439.0f));
+    cfg.themeDarkMinutes = static_cast<int>(
+        ReadFloatOr(root, L"themeDarkMinutes", static_cast<float>(cfg.themeDarkMinutes), 0.0f, 1439.0f));
 
     cfg.dockPosition = ReadStringOr(root, L"dockPosition", cfg.dockPosition);
     if (cfg.dockPosition != L"bottom" && cfg.dockPosition != L"left" && cfg.dockPosition != L"right") {
@@ -210,7 +232,6 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     }
     cfg.islandNotifications = ReadBoolOr(root, L"islandNotifications", cfg.islandNotifications);
 
-    cfg.macWindowTrafficLights = ReadBoolOr(root, L"macWindowTrafficLights", cfg.macWindowTrafficLights);
     cfg.stageManagerEnabled = ReadBoolOr(root, L"stageManagerEnabled", cfg.stageManagerEnabled);
     cfg.stageManagerAutoHide = ReadBoolOr(root, L"stageManagerAutoHide", cfg.stageManagerAutoHide);
     cfg.stageManagerMaxGroups =
@@ -225,7 +246,12 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     cfg.menuBarEnabled = ReadBoolOr(root, L"menuBarEnabled", cfg.menuBarEnabled);
     cfg.menuBarReserveTop = ReadBoolOr(root, L"menuBarReserveTop", cfg.menuBarReserveTop);
     cfg.menuBarWidthPercent = ReadFloatOr(root, L"menuBarWidthPercent", cfg.menuBarWidthPercent, 40.0f, 100.0f);
+    cfg.menuBarHeightDip = ReadFloatOr(root, L"menuBarHeightDip", cfg.menuBarHeightDip, 22.0f, 64.0f);
     cfg.menuBarTrayCollapsed = ReadBoolOr(root, L"menuBarTrayCollapsed", cfg.menuBarTrayCollapsed);
+    cfg.menuBarSinglePinned = ReadBoolOr(root, L"menuBarSinglePinned", cfg.menuBarSinglePinned);
+    cfg.menuBarVolumeStep = ReadFloatOr(root, L"menuBarVolumeStep", cfg.menuBarVolumeStep, 0.01f, 0.20f);
+    cfg.menuBarAutoHide = ReadBoolOr(root, L"menuBarAutoHide", cfg.menuBarAutoHide);
+    cfg.menuBarSmartHide = ReadBoolOr(root, L"menuBarSmartHide", cfg.menuBarSmartHide);
     if (root.HasKey(L"pinnedTrayApps")) {
         const auto val = root.Lookup(L"pinnedTrayApps");
         if (val.ValueType() == winrt::Windows::Data::Json::JsonValueType::Array) {
@@ -244,7 +270,11 @@ DockConfig DockConfig::LoadOrCreateDefault() {
 
     cfg.desktopWidgetsEnabled = ReadBoolOr(root, L"desktopWidgetsEnabled", cfg.desktopWidgetsEnabled);
     cfg.weatherCity = ReadStringOr(root, L"weatherCity", L"");
-    cfg.quickNote = ReadStringOr(root, L"quickNote", CreateDefaultConfig().quickNote);
+    cfg.quickNote = ReadStringOr(root, L"quickNote", L"");
+    if (cfg.quickNote.rfind(L"欢迎使用", 0) == 0 &&
+        cfg.quickNote.find(L"直接点击本桌面便签") != std::wstring::npos) {
+        cfg.quickNote.clear();
+    }
 
     if (root.HasKey(L"widgets")) {
         const auto val = root.Lookup(L"widgets");
@@ -326,7 +356,7 @@ bool DockConfig::Save() const {
     if (!dir.empty()) SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
 
     JsonObject root;
-    root.Insert(L"configVersion", JsonValue::CreateNumberValue(4));
+    root.Insert(L"configVersion", JsonValue::CreateNumberValue(5));
     root.Insert(L"iconSize", JsonValue::CreateNumberValue(iconSize));
     root.Insert(L"magnification", JsonValue::CreateNumberValue(magnification));
     root.Insert(L"sigmaIcons", JsonValue::CreateNumberValue(sigmaIcons));
@@ -344,8 +374,20 @@ bool DockConfig::Save() const {
     root.Insert(L"hideRevealDelayMs", JsonValue::CreateNumberValue(hideRevealDelayMs));
 
     root.Insert(L"dockTheme", JsonValue::CreateStringValue(dockTheme));
+    root.Insert(L"themeMode", JsonValue::CreateStringValue(themeMode));
+    root.Insert(L"useCustomColor", JsonValue::CreateBooleanValue(useCustomColor));
+    root.Insert(L"appearanceColor", JsonValue::CreateNumberValue(static_cast<double>(appearanceColor)));
     root.Insert(L"indicatorStyle", JsonValue::CreateStringValue(indicatorStyle));
     root.Insert(L"useMacSystemIcons", JsonValue::CreateBooleanValue(useMacSystemIcons));
+    root.Insert(L"useWhiteSurIcons", JsonValue::CreateBooleanValue(useWhiteSurIcons));
+    root.Insert(L"trayIconSize", JsonValue::CreateNumberValue(trayIconSize));
+    root.Insert(L"trayIconCorner", JsonValue::CreateNumberValue(trayIconCorner));
+    if (!trayEntryCustomIcon.empty()) root.Insert(L"trayEntryCustomIcon", JsonValue::CreateStringValue(trayEntryCustomIcon));
+    root.Insert(L"trayCustomScale", JsonValue::CreateNumberValue(trayCustomScale));
+    root.Insert(L"trayCustomCorner", JsonValue::CreateNumberValue(trayCustomCorner));
+    root.Insert(L"themeScheduleEnabled", JsonValue::CreateBooleanValue(themeScheduleEnabled));
+    root.Insert(L"themeLightMinutes", JsonValue::CreateNumberValue(themeLightMinutes));
+    root.Insert(L"themeDarkMinutes", JsonValue::CreateNumberValue(themeDarkMinutes));
 
     root.Insert(L"dockPosition", JsonValue::CreateStringValue(dockPosition));
     root.Insert(L"followMouseMonitor", JsonValue::CreateBooleanValue(followMouseMonitor));
@@ -391,7 +433,6 @@ bool DockConfig::Save() const {
     root.Insert(L"islandStyle", JsonValue::CreateStringValue(islandStyle));
     root.Insert(L"islandNotifications", JsonValue::CreateBooleanValue(islandNotifications));
 
-    root.Insert(L"macWindowTrafficLights", JsonValue::CreateBooleanValue(macWindowTrafficLights));
     root.Insert(L"stageManagerEnabled", JsonValue::CreateBooleanValue(stageManagerEnabled));
     root.Insert(L"stageManagerAutoHide", JsonValue::CreateBooleanValue(stageManagerAutoHide));
     root.Insert(L"stageManagerMaxGroups", JsonValue::CreateNumberValue(stageManagerMaxGroups));
@@ -401,7 +442,12 @@ bool DockConfig::Save() const {
     root.Insert(L"menuBarEnabled", JsonValue::CreateBooleanValue(menuBarEnabled));
     root.Insert(L"menuBarReserveTop", JsonValue::CreateBooleanValue(menuBarReserveTop));
     root.Insert(L"menuBarWidthPercent", JsonValue::CreateNumberValue(menuBarWidthPercent));
+    root.Insert(L"menuBarHeightDip", JsonValue::CreateNumberValue(menuBarHeightDip));
     root.Insert(L"menuBarTrayCollapsed", JsonValue::CreateBooleanValue(menuBarTrayCollapsed));
+    root.Insert(L"menuBarSinglePinned", JsonValue::CreateBooleanValue(menuBarSinglePinned));
+    root.Insert(L"menuBarVolumeStep", JsonValue::CreateNumberValue(menuBarVolumeStep));
+    root.Insert(L"menuBarAutoHide", JsonValue::CreateBooleanValue(menuBarAutoHide));
+    root.Insert(L"menuBarSmartHide", JsonValue::CreateBooleanValue(menuBarSmartHide));
     {
         JsonArray ptArr;
         for (const auto& p : pinnedTrayApps) {

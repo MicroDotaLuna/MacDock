@@ -49,7 +49,13 @@ void GlassSurfaceWindow::Attach(HWND hwnd, CompositionHost& host, GraphicsDevice
     m_tint.RelativeSizeAdjustment({1.0f, 1.0f});
     m_tint.Brush(m_tintBrush);
 
+    m_maskBrush = c.CreateColorBrush();
+    m_mask = c.CreateSpriteVisual();
+    m_mask.RelativeSizeAdjustment({1.0f, 1.0f});
+    m_mask.Brush(m_maskBrush);
+
     m_plate.Children().InsertAtTop(m_backdrop);
+    m_plate.Children().InsertAtTop(m_mask);
     m_plate.Children().InsertAtTop(m_tint);
 
     m_foreground = c.CreateSpriteVisual();
@@ -105,12 +111,12 @@ void GlassSurfaceWindow::ConfigureCard(float cardWidthDip, float cardHeightDip, 
 }
 
 void GlassSurfaceWindow::ConfigureFullWindow(int widthPx, int heightPx, float dpiScale, const Theme& theme,
-                                             float blurSigmaDip, float darkAlpha) {
+                                              float blurSigmaDip, float darkAlpha, float cornerRadiusDip) {
     m_fullWindow = true;
     m_dpiScale = std::max(1.0f, dpiScale);
     m_theme = theme;
     m_blurSigmaDip = blurSigmaDip;
-    m_cornerRadiusDip = 0.0f;
+    m_cornerRadiusDip = cornerRadiusDip;
     m_tintAlphaOverride = darkAlpha;
 
     m_shadowPadPx = 0.0f;
@@ -121,7 +127,8 @@ void GlassSurfaceWindow::ConfigureFullWindow(int widthPx, int heightPx, float dp
     m_fgWidthPx = m_winWidthPx;
     m_fgHeightPx = m_winHeightPx;
 
-    m_clipGeometry.CornerRadius({0.0f, 0.0f});
+    const float rPx = std::round(cornerRadiusDip * m_dpiScale);
+    m_clipGeometry.CornerRadius({rPx, rPx});
     m_clipGeometry.Size({m_cardWidthPx, m_cardHeightPx});
     m_plate.Offset({0.0f, 0.0f, 0.0f});
     m_plate.Size({m_cardWidthPx, m_cardHeightPx});
@@ -160,10 +167,16 @@ void GlassSurfaceWindow::RebuildBackdropBrush() {
     if (!m_host || !m_backdrop) return;
     const bool glass = m_backdropSupported && m_theme.transparency && m_hostBackdrop;
     m_backdrop.IsVisible(glass);
+    m_mask.IsVisible(glass);
+    if (glass) {
+        RgbaColor mask = m_theme.solidTint;
+        mask.a = m_theme.MaskAlpha();
+        m_maskBrush.Color(mask.ToWinRT());
+    }
     if (glass) {
         try {
             m_backdrop.Brush(RenderFx::CreateFrostedBackdropBrush(
-                m_host->GetCompositor(), m_hostBackdrop, std::max(24.0f, m_blurSigmaDip) * m_dpiScale, 1.94f));
+                m_host->GetCompositor(), m_hostBackdrop, std::max(8.0f, m_blurSigmaDip) * m_dpiScale, 1.0f));
         } catch (const winrt::hresult_error&) {
             m_backdrop.IsVisible(false);
         }
@@ -171,7 +184,8 @@ void GlassSurfaceWindow::RebuildBackdropBrush() {
 
     if (m_fullWindow) {
         const auto a = static_cast<uint8_t>(std::lround(mathx::Clamp(m_tintAlphaOverride, 0.12f, 0.88f) * 255.0f));
-        const RgbaColor ft = m_theme.dark ? RgbaColor{14, 18, 28, a} : RgbaColor{242, 246, 254, a};
+        RgbaColor ft = glass ? m_theme.tint : m_theme.solidTint;
+        if (glass) ft.a = a;
         m_tintBrush.Color(ft.ToWinRT());
         return;
     }
@@ -180,7 +194,8 @@ void GlassSurfaceWindow::RebuildBackdropBrush() {
     if (m_tintAlphaOverride >= 0.0f) {
         alpha = static_cast<uint8_t>(std::lround(mathx::Clamp(m_tintAlphaOverride, 0.05f, 0.96f) * 255.0f));
     }
-    const RgbaColor tint = m_theme.dark ? RgbaColor{18, 22, 32, alpha} : RgbaColor{246, 250, 255, alpha};
+    RgbaColor tint = glass ? m_theme.tint : m_theme.solidTint;
+    if (glass) tint.a = alpha;
     m_tintBrush.Color(tint.ToWinRT());
 }
 

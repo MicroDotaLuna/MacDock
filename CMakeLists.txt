@@ -61,7 +61,8 @@ add_executable(LayoutTests
     src/shell/NotificationFeed.cpp
     src/shell/SystemAudio.cpp
     src/shell/TrayBridge.cpp
-    src/ui/MacAppIcons.cpp)
+    src/ui/MacAppIcons.cpp
+    src/ui/WhiteSurIcons.cpp)
 target_include_directories(LayoutTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_precompile_headers(LayoutTests PRIVATE ${CMAKE_SOURCE_DIR}/src/pch.h)
 target_compile_definitions(LayoutTests PRIVATE

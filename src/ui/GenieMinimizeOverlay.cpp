@@ -14,6 +14,9 @@ constexpr int kMaxSurfaceW = 1280;
 constexpr int kMaxSurfaceH = 900;
 constexpr int kGenieSlices = 28;
 
+const D2D1_COLOR_F kAccent = D2D1::ColorF(0.0f, 120.0f / 255.0f, 215.0f / 255.0f, 1.0f);
+const D2D1_COLOR_F kOutline = D2D1::ColorF(0.55f, 0.55f, 0.55f, 1.0f);
+
 float SmoothStep(float x) {
     const float t = mathx::Clamp(x, 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
@@ -314,9 +317,9 @@ void GenieMinimizeOverlay::RenderFrame(float t) {
     LARGE_INTEGER f0{}, f1{};
     QueryPerformanceCounter(&f0);
 
-    // 两阶段 macOS 真实神奇漏斗曲线：
-    // Phase 1 (t ∈ [0.00, 0.42])：底部迅速收拢为细窄颈口对准 Dock 图标（形成典型魔灯/漏斗轮廓）
-    // Phase 2 (t ∈ [0.22, 1.00])：窗口顶部沿漏斗通道高速「咻」一下滑入目标图标
+    // Windows 11 Fluent 两阶段收敛曲线：
+    // Phase 1 (t ∈ [0.00, 0.44])：窗口底部收拢为细窄颈口并对准 Dock 图标。
+    // Phase 2 (t ∈ [0.14, 1.00])：窗口顶部沿收敛通道滑入目标图标。
     const float funnelPhase = EaseInOutCubic(t / 0.44f);
     const float slidePhase = EaseInQuad((t - 0.14f) / 0.86f);
     const float fadeAlpha = (t < 0.84f) ? 1.0f : mathx::Clamp((1.0f - t) / 0.16f, 0.0f, 1.0f);
@@ -338,8 +341,11 @@ void GenieMinimizeOverlay::RenderFrame(float t) {
     const D2D1_SIZE_F bmpSz = m_frameGpuBmp->GetSize();
 
     m_host->Draw(m_surface, m_surfW, m_surfH, [&](ID2D1DeviceContext* ctx) {
-        // 关键性能优化：使用 ALIASED + LINEAR，每帧 28 个条带 GPU 耗时 < 0.8ms！
+        // 保留 28 条带 GPU 捕获绘制；轮廓只增加一次几何提交，不改写源窗口像素。
         ctx->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        std::array<D2D1_POINT_2F, kGenieSlices + 1> leftEdge{};
+        std::array<D2D1_POINT_2F, kGenieSlices + 1> rightEdge{};
+        size_t edgeCount = 0;
 
         for (int i = 0; i < kGenieSlices; ++i) {
             const float u0 = static_cast<float>(i) / static_cast<float>(kGenieSlices);
@@ -360,12 +366,60 @@ void GenieMinimizeOverlay::RenderFrame(float t) {
             const float sliceR = mathx::Lerp(srcR, rightFunnel, funnelPhase);
             if (sliceR - sliceL < 0.6f) continue;
 
-            // 轻微纵深压暗尾部，呈现丝绸折叠立体感
+            leftEdge[edgeCount] = D2D1::Point2F(sliceL, y0);
+            rightEdge[edgeCount] = D2D1::Point2F(sliceR, y0);
+            ++edgeCount;
+
+            // 轻微压暗尾部，保留原有收敛层次。
             const float sliceOpacity = fadeAlpha * (1.0f - 0.10f * um * funnelPhase);
             const D2D1_RECT_F dstRc = D2D1::RectF(sliceL, y0, sliceR, y1);
             const D2D1_RECT_F srcRc = D2D1::RectF(0.0f, bmpSz.height * u0, bmpSz.width, bmpSz.height * u1);
             ctx->DrawBitmap(m_frameGpuBmp.get(), &dstRc, sliceOpacity, D2D1_INTERPOLATION_MODE_LINEAR,
                             &srcRc);
+        }
+
+        const float renderStroke = std::max(0.5f, m_scaleX);
+        const float sourceOutlineAlpha = fadeAlpha * (1.0f - std::max(funnelPhase, slidePhase)) * 0.42f;
+        if (sourceOutlineAlpha > 0.01f && srcR > srcL && srcB > srcT) {
+            winrt::com_ptr<ID2D1SolidColorBrush> sourceOutline;
+            ctx->CreateSolidColorBrush(D2D1::ColorF(kOutline.r, kOutline.g, kOutline.b, sourceOutlineAlpha),
+                                       sourceOutline.put());
+            const float sourceRadius = std::min(8.0f * m_scaleX, (srcB - srcT) * 0.5f);
+            ctx->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(srcL, srcT, srcR, srcB), sourceRadius, sourceRadius),
+                sourceOutline.get(), renderStroke);
+        }
+
+        if (edgeCount >= 2 && funnelPhase > 0.01f) {
+            winrt::com_ptr<ID2D1Factory> factory;
+            ctx->GetFactory(factory.put());
+            winrt::com_ptr<ID2D1PathGeometry> contour;
+            winrt::com_ptr<ID2D1GeometrySink> sink;
+            if (factory && SUCCEEDED(factory->CreatePathGeometry(contour.put())) && contour &&
+                SUCCEEDED(contour->Open(sink.put())) && sink) {
+                sink->BeginFigure(leftEdge[0], D2D1_FIGURE_BEGIN_HOLLOW);
+                for (size_t i = 1; i < edgeCount; ++i) sink->AddLine(leftEdge[i]);
+                for (size_t i = edgeCount; i > 0; --i) sink->AddLine(rightEdge[i - 1]);
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink->Close();
+                winrt::com_ptr<ID2D1SolidColorBrush> contourBrush;
+                ctx->CreateSolidColorBrush(D2D1::ColorF(kOutline.r, kOutline.g, kOutline.b,
+                                                        fadeAlpha * (0.18f + 0.20f * funnelPhase)),
+                                           contourBrush.put());
+                ctx->DrawGeometry(contour.get(), contourBrush.get(), renderStroke);
+            }
+        }
+
+        // 收束点使用 #0078D7 细圆环，保持轻量动画。
+        const float targetPhase = SmoothStep((t - 0.16f) / 0.50f);
+        if (targetPhase > 0.01f && fadeAlpha > 0.01f) {
+            winrt::com_ptr<ID2D1SolidColorBrush> targetBrush;
+            ctx->CreateSolidColorBrush(D2D1::ColorF(kAccent.r, kAccent.g, kAccent.b,
+                                                    fadeAlpha * targetPhase * 0.78f),
+                                       targetBrush.put());
+            const float targetRadius = mathx::Lerp(3.0f, 8.0f, slidePhase) * m_scaleX;
+            ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(dstX, dstY), targetRadius, targetRadius),
+                             targetBrush.get(), renderStroke * 1.25f);
         }
     });
 

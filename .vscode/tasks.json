@@ -3,8 +3,8 @@
   "tasks": [
     {
       "label": "Build Release (build.ps1 -Clean)",
-      "type": "shell",
-      "command": "powershell",
+      "type": "process",
+      "command": "powershell.exe",
       "args": [
         "-NoProfile",
         "-ExecutionPolicy",
@@ -28,8 +28,8 @@
     },
     {
       "label": "Package Release (3.2.0)",
-      "type": "shell",
-      "command": "powershell",
+      "type": "process",
+      "command": "powershell.exe",
       "args": [
         "-NoProfile",
         "-ExecutionPolicy",

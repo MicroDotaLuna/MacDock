@@ -32,10 +32,16 @@ void GlassPlate::Initialize(CompositionHost& host) {
     m_tint.RelativeSizeAdjustment({1.0f, 1.0f});
     m_tint.Brush(m_tintBrush);
 
+    m_maskBrush = c.CreateColorBrush();
+    m_mask = c.CreateSpriteVisual();
+    m_mask.RelativeSizeAdjustment({1.0f, 1.0f});
+    m_mask.Brush(m_maskBrush);
+
     m_noise = c.CreateSpriteVisual();
     m_border = c.CreateSpriteVisual();
 
     m_plate.Children().InsertAtTop(m_backdrop);
+    m_plate.Children().InsertAtTop(m_mask);
     m_plate.Children().InsertAtTop(m_tint);
     m_plate.Children().InsertAtTop(m_noise);
 
@@ -163,8 +169,8 @@ void GlassPlate::RebuildBackdropBrush() {
     if (!m_backdropSupported || !m_hostBackdrop) return;
     const auto& c = m_host->GetCompositor();
     try {
-        const float sat = (m_metrics.stylePreset == L"aurora_neon") ? 2.15f : 1.96f;
-        const float sigma = std::max(m_metrics.blurSigma, 24.0f);
+        const float sat = 1.0f;  // Fluent: 去饱和的 Mica/Acrylic
+        const float sigma = std::max(8.0f, m_metrics.blurSigma);
         m_backdrop.Brush(RenderFx::CreateFrostedBackdropBrush(c, m_hostBackdrop, sigma, sat));
     } catch (const winrt::hresult_error& e) {
         LOG(L"GlassPlate: CreateEffectFactory failed (0x%08X), using solid plate",
@@ -251,41 +257,14 @@ void GlassPlate::RenderBorder() {
             return;
         }
 
-        // iOS 26 / macOS Tahoe 液态玻璃折射表面：顶部弧面光带 + 底部柔光回弹 + 纯净菲涅耳高光边（无黑线外框！）
-        const D2D1_ROUNDED_RECT fullRR = D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, w, h), radius, radius);
-        {
-            const D2D1_GRADIENT_STOP sheenStops[3] = {
-                {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, theme.dark ? 0.22f : 0.44f)},
-                {0.38f, D2D1::ColorF(0.92f, 0.96f, 1.0f, theme.dark ? 0.04f : 0.10f)},
-                {1.0f, D2D1::ColorF(0.86f, 0.93f, 1.0f, theme.dark ? 0.07f : 0.16f)},
-            };
-            winrt::com_ptr<ID2D1GradientStopCollection> sheenCol;
-            ctx->CreateGradientStopCollection(sheenStops, 3, sheenCol.put());
-            winrt::com_ptr<ID2D1LinearGradientBrush> sheenGrad;
-            ctx->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0),
-                                                    m_metrics.vertical ? D2D1::Point2F(w, 0) : D2D1::Point2F(0, h)),
-                sheenCol.get(), sheenGrad.put());
-            ctx->FillRoundedRectangle(fullRR, sheenGrad.get());
-        }
-
-        const D2D1_GRADIENT_STOP stops[3] = {
-            {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, theme.dark ? 0.64f : 0.92f)},
-            {0.48f, D2D1::ColorF(0.88f, 0.94f, 1.0f, theme.dark ? 0.18f : 0.42f)},
-            {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, theme.dark ? 0.40f : 0.74f)},
-        };
-        winrt::com_ptr<ID2D1GradientStopCollection> collection;
-        ctx->CreateGradientStopCollection(stops, 3, collection.put());
-        winrt::com_ptr<ID2D1LinearGradientBrush> gradient;
-        ctx->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0),
-                                                m_metrics.vertical ? D2D1::Point2F(w, 0) : D2D1::Point2F(0, h)),
-            collection.get(), gradient.put());
-        const float rimW = std::max(1.15f, line * 1.25f);
+        // Fluent: 中性细描边（CardStroke），无 macOS 菲涅耳棱镜折射与厚玻璃高光
+        winrt::com_ptr<ID2D1SolidColorBrush> rim;
+        ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, theme.dark ? 0.12f : 0.10f), rim.put());
+        const float rimW = std::max(1.0f, line * 1.0f);
         const float o = rimW * 0.5f;
         ctx->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(o, o, w - o, h - o),
-                                                    std::max(1.0f, radius - o), std::max(1.0f, radius - o)),
-                                  gradient.get(), rimW);
+                                                     std::max(1.0f, radius - o), std::max(1.0f, radius - o)),
+                                   rim.get(), rimW);
     });
 }
 
@@ -310,6 +289,12 @@ void GlassPlate::ApplyColors() {
     const Theme eff = EffectivePresetTheme();
     const bool glass = m_backdropSupported && eff.transparency;
     m_backdrop.IsVisible(glass);
+    m_mask.IsVisible(glass);
+    if (glass) {
+        RgbaColor mask = eff.solidTint;
+        mask.a = eff.MaskAlpha();
+        m_maskBrush.Color(mask.ToWinRT());
+    }
     m_tintBrush.Color((glass ? eff.tint : eff.solidTint).ToWinRT());
     m_noise.Opacity(eff.noiseOpacity);
 }

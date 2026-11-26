@@ -42,6 +42,7 @@ public:
     void Hide();
     bool IsVisible() const { return m_visible; }
     HWND Hwnd() const { return m_hwnd; }
+    void SetIconStyle(float sizeDip, float cornerDip) { m_iconSizeDip = sizeDip; m_iconCornerDip = cornerDip; }
 
 private:
     struct RectF {
@@ -83,6 +84,8 @@ private:
 
     Theme m_theme{};
     float m_dpiScale = 1.0f;
+    float m_iconSizeDip = 18.0f;
+    float m_iconCornerDip = 4.0f;
     bool m_visible = false;
     int m_targetLeftPx = 0;
     int m_targetTopPx = 0;

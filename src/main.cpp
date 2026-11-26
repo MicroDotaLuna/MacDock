@@ -5,13 +5,11 @@
 #include "shell/SystemControl.h"
 #include "shell/TaskbarController.h"
 #include "stage/StageManager.h"
-#include "ui/WindowTrafficLights.h"
 
 namespace {
 
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS*) {
     SystemControl::RestoreGammaRamp();
-    WindowTrafficLights::EmergencyRestoreAllStyles();
     StageManager::EmergencyRestoreWindows();
     TaskbarController::EmergencyRestoreTaskbar();
     return EXCEPTION_CONTINUE_SEARCH;
@@ -46,16 +44,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         exitCode = app.Run(hInst);
     } catch (const winrt::hresult_error& e) {
         LOG(L"Fatal WinRT error 0x%08X: %s", static_cast<unsigned>(e.code().value), e.message().c_str());
-        MessageBoxW(nullptr, e.message().c_str(), L"MacDock 启动失败", MB_ICONERROR | MB_OK);
+        MessageBoxW(nullptr, e.message().c_str(), L"WIN DOCK 启动失败", MB_ICONERROR | MB_OK);
         exitCode = 1;
     } catch (const std::exception& e) {
         LOG(L"Fatal exception: %S", e.what());
-        MessageBoxA(nullptr, e.what(), "MacDock 启动失败", MB_ICONERROR | MB_OK);
+        MessageBoxA(nullptr, e.what(), "WIN DOCK 启动失败", MB_ICONERROR | MB_OK);
         exitCode = 1;
     }
 
     SystemControl::RestoreGammaRamp();
-    WindowTrafficLights::EmergencyRestoreAllStyles();
     StageManager::EmergencyRestoreWindows();
     TaskbarController::EmergencyRestoreTaskbar();
     if (SUCCEEDED(oleHr)) OleUninitialize();

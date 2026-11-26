@@ -8,8 +8,7 @@
 #include "shell/Launcher.h"
 #include "ui/ContextMenuWindow.h"
 #include "ui/LaunchpadWindow.h"
-#include "ui/MacAppIcons.h"
-#include "ui/MacIcons.h"
+#include "ui/WhiteSurIcons.h"
 
 #ifndef DWMWA_USE_HOSTBACKDROPBRUSH
 #define DWMWA_USE_HOSTBACKDROPBRUSH 17
@@ -18,16 +17,67 @@
 namespace {
 
 constexpr wchar_t kLaunchpadClass[] = L"MacDockLaunchpad";
-constexpr int kCols = 7;
+constexpr int kCols = 5;
 constexpr int kRows = 5;
 constexpr int kPerPage = kCols * kRows;
+constexpr int kPinnedCols = 6;
+constexpr int kPinnedRows = 3;
+constexpr int kPinnedPerPage = kPinnedCols * kPinnedRows;
 constexpr UINT_PTR kTimerLpAnim = 901;
 constexpr UINT_PTR kTimerLpCaret = 902;
 constexpr UINT kMsgIconsUpdated = WM_APP + 71;
 
-constexpr float kSearchBoxWDip = 316.0f;
-constexpr float kSearchBoxHDip = 36.0f;
-constexpr float kSearchBoxYDip = 36.0f;
+constexpr float kSearchBoxHDip = 40.0f;
+constexpr float kCardGapDip = 10.0f;
+
+D2D1_COLOR_F AccentColor(float alpha = 1.0f) {
+    return D2D1::ColorF(0.0f, 120.0f / 255.0f, 215.0f / 255.0f, alpha);
+}
+
+D2D1_RECT_F SearchBoxRect(float widthDip) {
+    const float boxW = std::min(widthDip < 760.0f ? widthDip - 48.0f : 560.0f,
+                                std::max(240.0f, widthDip - 48.0f));
+    return D2D1::RectF(24.0f, 20.0f, 24.0f + boxW, 20.0f + kSearchBoxHDip);
+}
+
+IconBitmap LoadAppIcon(const std::wstring& target, const std::wstring& name, bool useThemedIcons,
+                       int iconPx) {
+    if (useThemedIcons && WhiteSurIcons::IsAvailable()) {
+        const auto identity = AppResolver::ResolveConfigTarget(target, name);
+        if (!identity.exeNameLower.empty()) {
+            if (IconBitmap bmp = WhiteSurIcons::TryGet(identity.exeNameLower, iconPx); !bmp.Empty()) {
+                return bmp;
+            }
+        }
+        if (IconBitmap bmp = WhiteSurIcons::TryGet(target, iconPx); !bmp.Empty()) return bmp;
+    }
+    return IconExtractor::Extract(target, iconPx);
+}
+
+void DrawSearchGlyph(ID2D1DeviceContext* ctx, float cx, float cy, float sizePx, ID2D1Brush* brush) {
+    const float radius = sizePx * 0.31f;
+    const float stroke = std::max(1.0f, sizePx * 0.075f);
+    ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx - sizePx * 0.08f, cy - sizePx * 0.08f), radius, radius),
+                     brush, stroke);
+    ctx->DrawLine(D2D1::Point2F(cx + sizePx * 0.16f, cy + sizePx * 0.16f),
+                  D2D1::Point2F(cx + sizePx * 0.39f, cy + sizePx * 0.39f), brush, stroke);
+}
+
+void DrawAppGlyph(ID2D1DeviceContext* ctx, float cx, float cy, float sizePx, ID2D1Brush* brush) {
+    const float gap = sizePx * 0.16f;
+    const float side = (sizePx - gap) * 0.5f;
+    const float left = cx - sizePx * 0.5f;
+    const float top = cy - sizePx * 0.5f;
+    const float radius = side * 0.22f;
+    for (int row = 0; row < 2; ++row) {
+        for (int col = 0; col < 2; ++col) {
+            const float x = left + col * (side + gap);
+            const float y = top + row * (side + gap);
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + side, y + side), radius, radius),
+                                      brush, std::max(1.0f, sizePx * 0.055f));
+        }
+    }
+}
 
 bool IsNoiseAppName(const std::wstring& lowerName) {
     return lowerName.find(L"uninstall") != std::wstring::npos ||
@@ -44,29 +94,6 @@ void PopLastCodePoint(std::wstring& s) {
         if (prev >= 0xD800 && prev <= 0xDBFF) s.pop_back();
     }
     s.pop_back();
-}
-
-// 检测提取出的 Win32 图标是否过小或边缘稀疏，若是则在绘制时自动衬托 macOS 磨砂白超椭圆底座
-bool NeedsMacSquircleBacking(const IconBitmap& bmp) {
-    if (bmp.Empty() || bmp.width < 16 || bmp.height < 16) return true;
-    int minX = bmp.width, minY = bmp.height, maxX = 0, maxY = 0;
-    size_t visiblePx = 0;
-    for (int y = 0; y < bmp.height; ++y) {
-        for (int x = 0; x < bmp.width; ++x) {
-            const uint8_t a = bmp.bgra[(static_cast<size_t>(y) * bmp.width + x) * 4 + 3];
-            if (a > 32) {
-                ++visiblePx;
-                minX = std::min(minX, x);
-                minY = std::min(minY, y);
-                maxX = std::max(maxX, x);
-                maxY = std::max(maxY, y);
-            }
-        }
-    }
-    if (visiblePx == 0) return true;
-    const float spanW = static_cast<float>(maxX - minX + 1) / bmp.width;
-    const float spanH = static_cast<float>(maxY - minY + 1) / bmp.height;
-    return (spanW < 0.66f || spanH < 0.66f);
 }
 
 wchar_t GbkCharInitial(wchar_t wc) {
@@ -272,49 +299,53 @@ void LaunchpadWindow::EnsureAppsScanned(const std::vector<DockItemConfig>& pinne
 }
 
 void LaunchpadWindow::StartBackgroundIconLoader() {
-    bool exp = false;
-    if (!m_bgLoading.compare_exchange_strong(exp, true)) return;
+    bool expected = false;
+    if (!m_bgLoading.compare_exchange_strong(expected, true)) return;
 
-    const int iconPx = mathx::Clamp(static_cast<int>(std::lround(96.0f * m_dpiScale)), 80, 160);
-    const bool useMac = m_useMacIcons;
-    HWND notifyHwnd = m_hwnd;
-
-    std::thread([this, iconPx, useMac, notifyHwnd]() {
+    const HWND notifyHwnd = m_hwnd;
+    std::thread([this, notifyHwnd]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         size_t idx = 0;
+        uint32_t loadedGeneration = 0;
         while (!m_shuttingDown.load()) {
             std::wstring target, name;
-            bool already = false;
+            int iconPx = 0;
+            bool useThemedIcons = false;
             {
                 std::lock_guard<std::mutex> lock(m_iconMutex);
+                if (loadedGeneration != m_iconGeneration) {
+                    loadedGeneration = m_iconGeneration;
+                    idx = 0;
+                }
                 if (idx >= m_allApps.size()) break;
-                already = m_allApps[idx].iconReady;
+                if (m_allApps[idx].iconReady) {
+                    ++idx;
+                    continue;
+                }
                 target = m_allApps[idx].target;
                 name = m_allApps[idx].name;
+                iconPx = m_iconSizePx;
+                useThemedIcons = m_useMacIcons;
             }
-            if (!already) {
-                IconBitmap bmp;
-                bool macRep = false;
-                if (useMac) {
-                    bmp = MacAppIcons::TryRenderForTarget(target, name, iconPx);
-                    if (!bmp.Empty()) macRep = true;
+
+            IconBitmap bmp = LoadAppIcon(target, name, useThemedIcons, iconPx);
+            bool stored = false;
+            {
+                std::lock_guard<std::mutex> lock(m_iconMutex);
+                if (idx < m_allApps.size() && loadedGeneration == m_iconGeneration &&
+                    !m_allApps[idx].iconReady) {
+                    m_allApps[idx].icon = std::move(bmp);
+                    m_allApps[idx].iconReady = true;
+                    stored = true;
                 }
-                if (bmp.Empty()) {
-                    bmp = IconExtractor::Extract(target, iconPx);
-                }
-                const bool needPlate = !macRep && NeedsMacSquircleBacking(bmp);
-                {
-                    std::lock_guard<std::mutex> lock(m_iconMutex);
-                    if (idx < m_allApps.size()) {
-                        m_allApps[idx].icon = std::move(bmp);
-                        m_allApps[idx].isMacReplaced = macRep;
-                        m_allApps[idx].needsSquirclePlate = needPlate;
-                        m_allApps[idx].iconReady = true;
-                    }
-                }
-                if ((idx % 12 == 11) && notifyHwnd && IsWindow(notifyHwnd)) {
-                    PostMessageW(notifyHwnd, kMsgIconsUpdated, 0, 0);
-                }
+            }
+            if (!stored) {
+                // 主题、DPI 或图标开关在提取期间变化时丢弃旧结果，并按新代次重试。
+                idx = 0;
+                continue;
+            }
+            if ((idx % 12 == 11) && notifyHwnd && IsWindow(notifyHwnd)) {
+                PostMessageW(notifyHwnd, kMsgIconsUpdated, 0, 0);
             }
             ++idx;
         }
@@ -322,7 +353,13 @@ void LaunchpadWindow::StartBackgroundIconLoader() {
             PostMessageW(notifyHwnd, kMsgIconsUpdated, 1, 0);
         }
         CoUninitialize();
-        m_bgLoading.store(false);
+        {
+            std::lock_guard<std::mutex> lock(m_iconMutex);
+            const bool hasPendingIcons = std::any_of(
+                m_allApps.begin(), m_allApps.end(), [](const AppEntry& app) { return !app.iconReady; });
+            m_bgLoading.store(false);
+            if (hasPendingIcons && !m_shuttingDown.load()) StartBackgroundIconLoader();
+        }
     }).detach();
 }
 
@@ -334,21 +371,35 @@ void LaunchpadWindow::Toggle(const std::vector<DockItemConfig>& pinned, HMONITOR
     }
     if (!m_hwnd) return;
 
-    if (useMacIcons != m_useMacIcons) {
-        m_useMacIcons = useMacIcons;
+    const bool themeChanged = m_theme.dark != theme.dark || m_theme.transparency != theme.transparency;
+    const bool iconSourceChanged = useMacIcons != m_useMacIcons;
+    const float nextDpiScale = std::max(1.0f, dpiScale);
+    const int nextIconSizePx =
+        mathx::Clamp(static_cast<int>(std::lround(96.0f * nextDpiScale)), 80, 160);
+    const bool iconSizeChanged = nextIconSizePx != m_iconSizePx;
+    {
         std::lock_guard<std::mutex> lock(m_iconMutex);
-        for (auto& a : m_allApps) {
-            a.iconReady = false;
-            a.gpuBitmap = nullptr;
+        m_useMacIcons = useMacIcons;
+        m_iconSizePx = nextIconSizePx;
+        if (themeChanged || iconSourceChanged || iconSizeChanged) {
+            ++m_iconGeneration;
+            for (auto& app : m_allApps) {
+                app.gpuBitmap = nullptr;
+                if (iconSourceChanged || iconSizeChanged) {
+                    app.icon = {};
+                    app.iconReady = false;
+                }
+            }
         }
     }
 
     m_theme = theme;
-    m_dpiScale = std::max(1.0f, dpiScale);
+    m_dpiScale = nextDpiScale;
     m_query.clear();
     m_toastText.clear();
     m_page = 0;
     m_hoverCell = -1;
+    m_hoverPinned = -1;
     m_searchFocused = true;
     m_caretBlinkOn = true;
 
@@ -361,18 +412,29 @@ void LaunchpadWindow::Toggle(const std::vector<DockItemConfig>& pinned, HMONITOR
     GetMonitorInfoW(mon, &mi);
     m_monLeftPx = mi.rcMonitor.left;
     m_monTopPx = mi.rcMonitor.top;
-    const int winW = std::max(480, static_cast<int>(mi.rcMonitor.right - mi.rcMonitor.left));
-    const int winH = std::max(360, static_cast<int>(mi.rcMonitor.bottom - mi.rcMonitor.top));
-    m_widthDip = static_cast<float>(winW) / m_dpiScale;
-    m_heightDip = static_cast<float>(winH) / m_dpiScale;
+    const int monW = std::max(480, static_cast<int>(mi.rcMonitor.right - mi.rcMonitor.left));
+    const int monH = std::max(360, static_cast<int>(mi.rcMonitor.bottom - mi.rcMonitor.top));
+    const float panelWDip = std::min(1120.0f, std::max(720.0f, static_cast<float>(monW) / m_dpiScale - 80.0f));
+    const float panelHDip = std::min(760.0f, std::max(520.0f, static_cast<float>(monH) / m_dpiScale - 80.0f));
+    const int winW = static_cast<int>(std::lround(panelWDip * m_dpiScale));
+    const int winH = static_cast<int>(std::lround(panelHDip * m_dpiScale));
+    const int left = mi.rcMonitor.left + (monW - winW) / 2;
+    const int top = mi.rcMonitor.top + (monH - winH) / 2;
+    m_monLeftPx = left;
+    m_monTopPx = top;
+    m_widthDip = panelWDip;
+    m_heightDip = panelHDip;
 
-    // 沉浸深色重度毛玻璃全屏背景（macOS Sequoia 原生模糊遮罩质感）
-    m_glass.ConfigureFullWindow(winW, winH, m_dpiScale, m_theme, 38.0f, 0.50f);
+    // 居中启动器：与 Dock、顶部栏共用同一份 Theme（颜色/透明度/磨砂）。
+    m_glass.ConfigureFullWindow(winW, winH, m_dpiScale, m_theme, m_theme.blurSigma,
+                                m_theme.tint.a / 255.0f, m_theme.cornerRadius);
+    m_titleFmt = m_glass.CreateTextFormat(20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    m_metaFmt = m_glass.CreateTextFormat(11.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
     m_searchFmt = m_glass.CreateTextFormat(13.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
-    m_labelFmt = m_glass.CreateTextFormat(12.2f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, true);
-    m_hintFmt = m_glass.CreateTextFormat(11.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, true);
+    m_labelFmt = m_glass.CreateTextFormat(12.0f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, true);
+    m_hintFmt = m_glass.CreateTextFormat(11.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, true);
 
-    m_openScale.Snap(0.94f);
+    m_openScale.Snap(0.97f);
     m_openScale.target = 1.0f;
     m_pageOffsetDip.Snap(0.0f);
     m_pageOffsetDip.target = 0.0f;
@@ -381,12 +443,22 @@ void LaunchpadWindow::Toggle(const std::vector<DockItemConfig>& pinned, HMONITOR
     RebuildPageSlots();
     Redraw();
 
-    SetWindowPos(m_hwnd, HWND_TOPMOST, mi.rcMonitor.left, mi.rcMonitor.top, winW, winH, SWP_SHOWWINDOW);
+    SetWindowPos(m_hwnd, HWND_TOPMOST, left, top, winW, winH, SWP_SHOWWINDOW);
     SetForegroundWindow(m_hwnd);
     SetFocus(m_hwnd);
     SetTimer(m_hwnd, kTimerLpAnim, 16, nullptr);
     SetTimer(m_hwnd, kTimerLpCaret, 520, nullptr);
     m_visible = true;
+}
+
+void LaunchpadWindow::ApplyTheme(const Theme& theme) {
+    m_theme = theme;
+    if (!m_visible || !m_hwnd) return;
+    const int winW = static_cast<int>(std::lround(m_widthDip * m_dpiScale));
+    const int winH = static_cast<int>(std::lround(m_heightDip * m_dpiScale));
+    m_glass.ConfigureFullWindow(winW, winH, m_dpiScale, m_theme, m_theme.blurSigma,
+                                m_theme.tint.a / 255.0f, m_theme.cornerRadius);
+    Redraw();
 }
 
 void LaunchpadWindow::Hide() {
@@ -398,6 +470,7 @@ void LaunchpadWindow::Hide() {
     KillTimer(m_hwnd, kTimerLpCaret);
     ShowWindow(m_hwnd, SW_HIDE);
     m_pageSlots.clear();
+    m_pinnedSlots.clear();
     // 重要：保留已提取的图标缓存与 GPU 纹理，下次按快捷键/点图标 0 毫秒瞬间秒开！
     m_glass.ReleaseSurfaces();
 }
@@ -424,43 +497,60 @@ void LaunchpadWindow::RebuildFiltered() {
 
 void LaunchpadWindow::RebuildPageSlots() {
     m_pageSlots.clear();
+    m_pinnedSlots.clear();
+    m_hoverCell = -1;
+    m_hoverPinned = -1;
+
+    const int iconPx = mathx::Clamp(static_cast<int>(std::lround(96.0f * m_dpiScale)), 80, 160);
+    auto ensureIcon = [&](size_t appIdx) {
+        if (appIdx >= m_allApps.size()) return;
+        std::lock_guard<std::mutex> lock(m_iconMutex);
+        auto& app = m_allApps[appIdx];
+        if (!app.iconReady) {
+            app.icon = LoadAppIcon(app.target, app.name, m_useMacIcons, iconPx);
+            app.iconReady = true;
+        }
+    };
+
+    const bool startLayout = m_query.empty() && m_widthDip >= 900.0f;
+    if (startLayout) {
+        const float left = 28.0f;
+        const float top = 122.0f;
+        for (size_t i = 0; i < m_allApps.size() && m_pinnedSlots.size() < kPinnedPerPage; ++i) {
+            if (!m_callbacks.isPinned || !m_callbacks.isPinned(m_allApps[i].target)) continue;
+            ensureIcon(i);
+            const size_t local = m_pinnedSlots.size();
+            CellSlot slot;
+            slot.appIndex = i;
+            slot.xDip = left + static_cast<float>(local % kPinnedCols) * 55.0f;
+            slot.yDip = top + static_cast<float>(local / kPinnedCols) * 78.0f;
+            slot.wDip = 55.0f;
+            slot.hDip = 76.0f;
+            m_pinnedSlots.push_back(slot);
+        }
+    }
+
     const size_t start = static_cast<size_t>(m_page) * kPerPage;
     const size_t end = std::min(m_filtered.size(), start + kPerPage);
-
-    const float gridW = std::min(m_widthDip - 180.0f, 1140.0f);
-    const float gridH = std::min(m_heightDip - 224.0f, 620.0f);
+    const float gridLeft = startLayout ? 390.0f : 24.0f;
+    const float gridRight = m_widthDip - 24.0f;
+    const float gridTop = startLayout ? 122.0f : 84.0f;
+    const float gridBottom = startLayout ? 76.0f : 70.0f;
+    const float gridW = std::max(240.0f, gridRight - gridLeft);
+    const float gridH = std::max(120.0f, m_heightDip - gridTop - gridBottom);
     const float cellW = gridW / static_cast<float>(kCols);
     const float cellH = gridH / static_cast<float>(kRows);
-    const float startX = (m_widthDip - gridW) * 0.5f;
-    const float startY = 108.0f + std::max(0.0f, (m_heightDip - 224.0f - gridH) * 0.5f);
 
-    // 优先保证当前可见页前 35 个图标就绪（若后台线程尚未扫到此处）
-    const int iconPx = mathx::Clamp(static_cast<int>(std::lround(96.0f * m_dpiScale)), 80, 160);
     for (size_t i = start; i < end; ++i) {
         const size_t appIdx = m_filtered[i];
-        {
-            std::lock_guard<std::mutex> lock(m_iconMutex);
-            auto& app = m_allApps[appIdx];
-            if (!app.iconReady) {
-                if (m_useMacIcons) {
-                    app.icon = MacAppIcons::TryRenderForTarget(app.target, app.name, iconPx);
-                    app.isMacReplaced = !app.icon.Empty();
-                }
-                if (app.icon.Empty()) {
-                    app.icon = IconExtractor::Extract(app.target, iconPx);
-                }
-                app.needsSquirclePlate = !app.isMacReplaced && NeedsMacSquircleBacking(app.icon);
-                app.iconReady = true;
-            }
-        }
-
+        ensureIcon(appIdx);
         const size_t local = i - start;
         const int r = static_cast<int>(local) / kCols;
         const int c = static_cast<int>(local) % kCols;
         CellSlot slot;
         slot.appIndex = appIdx;
-        slot.xDip = startX + c * cellW;
-        slot.yDip = startY + r * cellH;
+        slot.xDip = gridLeft + c * cellW;
+        slot.yDip = gridTop + r * cellH;
         slot.wDip = cellW;
         slot.hDip = cellH;
         m_pageSlots.push_back(slot);
@@ -481,64 +571,99 @@ void LaunchpadWindow::StepAnim() {
 
 void LaunchpadWindow::Redraw() {
     const float s = m_dpiScale;
+    const float line = std::max(1.0f, std::round(s));
     m_glass.DrawForeground([&](ID2D1DeviceContext* ctx) {
         ctx->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
-        winrt::com_ptr<ID2D1SolidColorBrush> whiteB, dimB, shadowTxtB, searchBg, searchBorder, focusBorder,
-            dotB, dotActiveB, accentB, greenB, plateBg, plateRim, plateShadow;
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.98f), whiteB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.62f), dimB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.58f), shadowTxtB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, m_searchFocused ? 0.18f : 0.12f), searchBg.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.30f), searchBorder.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0.32f, 0.68f, 1.0f, 0.92f), focusBorder.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.32f), dotB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.96f), dotActiveB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(10 / 255.0f, 132 / 255.0f, 1.0f, 0.96f), accentB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(48 / 255.0f, 209 / 255.0f, 88 / 255.0f, 0.96f), greenB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0.96f, 0.97f, 1.0f, 0.95f), plateBg.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.65f), plateRim.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.24f), plateShadow.put());
+        winrt::com_ptr<ID2D1SolidColorBrush> textB, subB, searchBg, searchBorder, accentB, accentSoftB,
+            cardB, cardHoverB, cardBorderB, cardHoverBorderB, dotB, iconTileB;
+        D2D1_COLOR_F secondary = m_theme.tooltipText.ToD2D();
+        secondary.a *= 0.68f;
+        ctx->CreateSolidColorBrush(m_theme.tooltipText.ToD2D(), textB.put());
+        ctx->CreateSolidColorBrush(secondary, subB.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.065f)
+                                                : D2D1::ColorF(1, 1, 1, 0.74f),
+                                   searchBg.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.14f)
+                                                : D2D1::ColorF(0, 0, 0, 0.12f),
+                                   searchBorder.put());
+        ctx->CreateSolidColorBrush(AccentColor(), accentB.put());
+        ctx->CreateSolidColorBrush(AccentColor(0.10f), accentSoftB.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.035f)
+                                                : D2D1::ColorF(1, 1, 1, 0.56f),
+                                   cardB.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.085f)
+                                                : D2D1::ColorF(1, 1, 1, 0.80f),
+                                   cardHoverB.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.11f)
+                                                : D2D1::ColorF(0, 0, 0, 0.09f),
+                                   cardBorderB.put());
+        ctx->CreateSolidColorBrush(AccentColor(0.66f), cardHoverBorderB.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.24f)
+                                                : D2D1::ColorF(0, 0, 0, 0.18f),
+                                   dotB.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.075f)
+                                                : D2D1::ColorF(0, 0, 0, 0.045f),
+                                   iconTileB.put());
 
-        // 1. 顶部交互式 macOS 搜索胶囊框（带放大镜、输入光标与 × 清除按钮）
-        const float sbW = kSearchBoxWDip * s;
-        const float sbH = kSearchBoxHDip * s;
-        const float sbX = (m_widthDip * s - sbW) * 0.5f;
-        const float sbY = kSearchBoxYDip * s;
-        const D2D1_ROUNDED_RECT sbRR =
-            D2D1::RoundedRect(D2D1::RectF(sbX, sbY, sbX + sbW, sbY + sbH), 10.0f * s, 10.0f * s);
-        ctx->FillRoundedRectangle(sbRR, searchBg.get());
-        ctx->DrawRoundedRectangle(sbRR, m_searchFocused ? focusBorder.get() : searchBorder.get(),
+        const bool startLayout = m_query.empty() && m_widthDip >= 900.0f;
+        if (m_titleFmt) {
+            ctx->DrawTextW(startLayout ? L"已固定" : L"所有应用", startLayout ? 3 : 4, m_titleFmt.get(),
+                           D2D1::RectF(28.0f * s, 76.0f * s,
+                                       startLayout ? 350.0f * s : 390.0f * s, 112.0f * s),
+                           textB.get());
+        }
+        if (startLayout && m_titleFmt) {
+            ctx->DrawTextW(m_query.empty() ? L"所有应用" : L"搜索结果", 4, m_titleFmt.get(),
+                           D2D1::RectF(390.0f * s, 76.0f * s, (m_widthDip - 28.0f) * s, 112.0f * s),
+                           textB.get());
+            ctx->DrawLine(D2D1::Point2F(370.0f * s, 82.0f * s),
+                          D2D1::Point2F(370.0f * s, (m_heightDip - 70.0f) * s),
+                          cardBorderB.get(), line);
+        }
+        if (m_metaFmt) {
+            std::wstring meta = std::to_wstring(m_filtered.size()) + (m_query.empty() ? L" 个应用" : L" 个结果");
+            if (TotalPages() > 1) {
+                meta += L"  ·  第 " + std::to_wstring(m_page + 1) + L" / " + std::to_wstring(TotalPages()) + L" 页";
+            }
+            ctx->DrawTextW(meta.c_str(), static_cast<UINT32>(meta.size()), m_metaFmt.get(),
+                           D2D1::RectF((startLayout ? 390.0f : 28.0f) * s, 112.0f * s,
+                                       (m_widthDip - 28.0f) * s, 132.0f * s),
+                           subB.get());
+        }
+
+        const D2D1_RECT_F searchRcDip = SearchBoxRect(m_widthDip);
+        const D2D1_RECT_F searchRc = D2D1::RectF(searchRcDip.left * s, searchRcDip.top * s,
+                                                  searchRcDip.right * s, searchRcDip.bottom * s);
+        const D2D1_ROUNDED_RECT searchRR = D2D1::RoundedRect(searchRc, 8.0f * s, 8.0f * s);
+        ctx->FillRoundedRectangle(searchRR, searchBg.get());
+        ctx->DrawRoundedRectangle(searchRR, m_searchFocused ? accentB.get() : searchBorder.get(),
                                   (m_searchFocused ? 1.5f : 1.0f) * s);
-
-        MacIcons::DrawSearch(ctx, sbX + 18.0f * s, sbY + sbH * 0.5f, 14.5f * s, dimB.get());
+        DrawSearchGlyph(ctx, (searchRcDip.left + 20.0f) * s,
+                        (searchRcDip.top + kSearchBoxHDip * 0.5f) * s, 17.0f * s, subB.get());
 
         if (m_searchFmt) {
-            std::wstring shown;
-            if (m_query.empty()) {
-                shown = m_searchFocused && m_caretBlinkOn ? L"|搜索应用（支持中英文 / 拼音首字母）"
-                                                          : L"搜索应用（支持中英文 / 拼音首字母）";
-            } else {
-                shown = m_query + (m_searchFocused && m_caretBlinkOn ? L"|" : L"");
-            }
+            std::wstring shown = m_query.empty() ? L"搜索应用（支持拼音首字母）"
+                                                 : m_query + (m_searchFocused && m_caretBlinkOn ? L"|" : L"");
             ctx->DrawTextW(shown.c_str(), static_cast<UINT32>(shown.size()), m_searchFmt.get(),
-                           D2D1::RectF(sbX + 34.0f * s, sbY, sbX + sbW - 30.0f * s, sbY + sbH),
-                           m_query.empty() ? dimB.get() : whiteB.get());
+                           D2D1::RectF((searchRcDip.left + 38.0f) * s, searchRc.top,
+                                       (searchRcDip.right - 34.0f) * s, searchRc.bottom),
+                           m_query.empty() ? subB.get() : textB.get());
         }
-
-        // 右侧一键清空 × 按钮
         if (!m_query.empty()) {
-            const float cx = sbX + sbW - 16.0f * s;
-            const float cy = sbY + sbH * 0.5f;
-            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 7.5f * s, 7.5f * s), searchBorder.get());
-            const float d = 3.0f * s;
-            ctx->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), whiteB.get(), 1.4f * s);
-            ctx->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx - d, cy + d), whiteB.get(), 1.4f * s);
+            const float cx = (searchRcDip.right - 18.0f) * s;
+            const float cy = (searchRcDip.top + kSearchBoxHDip * 0.5f) * s;
+            const float d = 3.2f * s;
+            ctx->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), subB.get(), 1.4f * s);
+            ctx->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx - d, cy + d), subB.get(), 1.4f * s);
         }
 
+        const float gridTop = startLayout ? 122.0f : 84.0f;
         if (!m_toastText.empty() && m_hintFmt) {
             ctx->DrawTextW(m_toastText.c_str(), static_cast<UINT32>(m_toastText.size()), m_hintFmt.get(),
-                           D2D1::RectF(0.0f, 78.0f * s, m_widthDip * s, 98.0f * s), greenB.get());
+                           D2D1::RectF(28.0f * s, (gridTop - 26.0f) * s,
+                                       (m_widthDip - 28.0f) * s, (gridTop - 4.0f) * s),
+                           accentB.get());
         }
 
         // 2. 应用网格（整体缩放与翻页滑动变换 + GPU 纹理直绘，60-240Hz 零卡顿！）
@@ -553,117 +678,159 @@ void LaunchpadWindow::Redraw() {
             D2D1_BITMAP_OPTIONS_NONE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
 
-        if (m_pageSlots.empty() && m_hintFmt) {
-            const std::wstring emptyTxt = L"未找到匹配「" + m_query + L"」的应用";
-            ctx->DrawTextW(emptyTxt.c_str(), static_cast<UINT32>(emptyTxt.size()), m_hintFmt.get(),
-                           D2D1::RectF(0.0f, centerPxY - 20.0f * s, m_widthDip * s, centerPxY + 20.0f * s),
-                           dimB.get());
-        }
-
         std::lock_guard<std::mutex> lock(m_iconMutex);
-        for (size_t i = 0; i < m_pageSlots.size(); ++i) {
-            const auto& slot = m_pageSlots[i];
+        for (size_t i = 0; i < m_pinnedSlots.size(); ++i) {
+            const auto& slot = m_pinnedSlots[i];
             if (slot.appIndex >= m_allApps.size()) continue;
             auto& app = m_allApps[slot.appIndex];
-            const bool hov = (static_cast<int>(i) == m_hoverCell);
-            const bool pinned = m_callbacks.isPinned && m_callbacks.isPinned(app.target);
-
+            const bool hover = static_cast<int>(i) == m_hoverPinned;
+            const D2D1_RECT_F card = D2D1::RectF((slot.xDip + 2.0f) * s, (slot.yDip + 2.0f) * s,
+                                                  (slot.xDip + slot.wDip - 2.0f) * s,
+                                                  (slot.yDip + slot.hDip - 2.0f) * s);
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(card, 8.0f * s, 8.0f * s),
+                                      hover ? cardHoverB.get() : iconTileB.get());
+            if (hover) {
+                ctx->FillRoundedRectangle(D2D1::RoundedRect(card, 8.0f * s, 8.0f * s), accentSoftB.get());
+            }
+            const float iconSz = 36.0f * s;
             const float cx = (slot.xDip + slot.wDip * 0.5f) * s;
-            const float iconSz = (hov ? 74.0f : 68.0f) * s;
-            const float iconY = (slot.yDip + 12.0f) * s - (hov ? 3.5f * s : 0.0f);
-
-            // 首次上屏时创建并常驻缓存 ID2D1Bitmap1，后续悬停与翻页零上传开销
+            const float iconTop = (slot.yDip + 8.0f) * s;
             if (!app.gpuBitmap && !app.icon.Empty()) {
                 ctx->CreateBitmap(
                     D2D1::SizeU(static_cast<UINT32>(app.icon.width), static_cast<UINT32>(app.icon.height)),
                     app.icon.bgra.data(), static_cast<UINT32>(app.icon.width) * 4, bmpProps,
                     app.gpuBitmap.put());
             }
-
-            if (app.needsSquirclePlate) {
-                // 为不规则小尺寸旧版 Win32 图标包裹统一 macOS 珠光白超椭圆圆角底托与立体投影
-                const float pPad = iconSz * 0.08f;
-                const float pRad = iconSz * 0.225f;
-                const D2D1_RECT_F pRc =
-                    D2D1::RectF(cx - iconSz * 0.5f + pPad, iconY + pPad, cx + iconSz * 0.5f - pPad,
-                                iconY + iconSz - pPad);
-                ctx->FillRoundedRectangle(
-                    D2D1::RoundedRect(
-                        D2D1::RectF(pRc.left, pRc.top + 3.0f * s, pRc.right, pRc.bottom + 3.5f * s), pRad,
-                        pRad),
-                    plateShadow.get());
-                ctx->FillRoundedRectangle(D2D1::RoundedRect(pRc, pRad, pRad), plateBg.get());
-                ctx->DrawRoundedRectangle(D2D1::RoundedRect(pRc, pRad, pRad), plateRim.get(), 1.0f * s);
-
-                if (app.gpuBitmap) {
-                    const float innerSz = iconSz * 0.58f;
-                    const D2D1_RECT_F dst{cx - innerSz * 0.5f, iconY + (iconSz - innerSz) * 0.5f,
-                                          cx + innerSz * 0.5f, iconY + (iconSz + innerSz) * 0.5f};
-                    ctx->DrawBitmap(app.gpuBitmap.get(), &dst, 1.0f,
-                                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
-                }
-            } else if (app.gpuBitmap) {
-                // 原生高清超椭圆图标：带柔和底投影直接渲染，无廉价灰色悬停方框
-                if (!app.isMacReplaced) {
-                    const float shSz = iconSz * 0.80f;
-                    ctx->FillRoundedRectangle(
-                        D2D1::RoundedRect(
-                            D2D1::RectF(cx - shSz * 0.5f, iconY + iconSz * 0.14f, cx + shSz * 0.5f,
-                                        iconY + iconSz * 0.94f),
-                            iconSz * 0.20f, iconSz * 0.20f),
-                        plateShadow.get());
-                }
-                const D2D1_RECT_F dst{cx - iconSz * 0.5f, iconY, cx + iconSz * 0.5f, iconY + iconSz};
+            if (app.gpuBitmap) {
+                const D2D1_RECT_F dst = D2D1::RectF(cx - iconSz * 0.5f, iconTop,
+                                                      cx + iconSz * 0.5f, iconTop + iconSz);
                 ctx->DrawBitmap(app.gpuBitmap.get(), &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+            } else {
+                const D2D1_RECT_F tile = D2D1::RectF(cx - iconSz * 0.5f, iconTop,
+                                                       cx + iconSz * 0.5f, iconTop + iconSz);
+                ctx->FillRoundedRectangle(D2D1::RoundedRect(tile, 8.0f * s, 8.0f * s), cardB.get());
+                DrawAppGlyph(ctx, cx, iconTop + iconSz * 0.5f, iconSz * 0.52f, subB.get());
             }
-
-            // 已固定在 Dock 的应用右上角微光蓝点提示
-            if (pinned) {
-                ctx->FillEllipse(
-                    D2D1::Ellipse(D2D1::Point2F(cx + iconSz * 0.40f, iconY + iconSz * 0.14f), 3.6f * s,
-                                  3.6f * s),
-                    accentB.get());
-            }
-
-            // 应用名称（带 1px 柔和文字阴影，浅色壁纸下同样清晰锐利）
             if (m_labelFmt) {
-                const float lblTop = (slot.yDip + 84.0f) * s;
-                const float lblBot = (slot.yDip + slot.hDip - 2.0f) * s;
-                const D2D1_RECT_F shTr =
-                    D2D1::RectF((slot.xDip + 6.0f) * s, lblTop + 1.2f * s,
-                                (slot.xDip + slot.wDip - 6.0f) * s, lblBot + 1.2f * s);
-                const D2D1_RECT_F tr = D2D1::RectF((slot.xDip + 6.0f) * s, lblTop,
-                                                   (slot.xDip + slot.wDip - 6.0f) * s, lblBot);
-                ctx->DrawTextW(app.name.c_str(), static_cast<UINT32>(app.name.size()), m_labelFmt.get(), shTr,
-                               shadowTxtB.get());
-                ctx->DrawTextW(app.name.c_str(), static_cast<UINT32>(app.name.size()), m_labelFmt.get(), tr,
-                               whiteB.get());
+                ctx->DrawTextW(app.name.c_str(), static_cast<UINT32>(app.name.size()), m_labelFmt.get(),
+                               D2D1::RectF(card.left + 2.0f * s, (slot.yDip + 49.0f) * s,
+                                           card.right - 2.0f * s, card.bottom - 3.0f * s),
+                               textB.get());
+            }
+        }
+
+        if (m_pageSlots.empty()) {
+            const float panelW = std::min(420.0f, m_widthDip - 48.0f) * s;
+            const float panelH = 142.0f * s;
+            const D2D1_RECT_F panel = D2D1::RectF(centerPxX - panelW * 0.5f, centerPxY - panelH * 0.5f,
+                                                   centerPxX + panelW * 0.5f, centerPxY + panelH * 0.5f);
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(panel, 12.0f * s, 12.0f * s), cardB.get());
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(panel, 12.0f * s, 12.0f * s), cardBorderB.get(), line);
+            DrawAppGlyph(ctx, centerPxX, centerPxY - 34.0f * s, 30.0f * s, subB.get());
+            if (m_titleFmt) {
+                ctx->DrawTextW(L"未找到应用", 5, m_titleFmt.get(),
+                               D2D1::RectF(panel.left, centerPxY - 10.0f * s, panel.right,
+                                           centerPxY + 22.0f * s),
+                               textB.get());
+            }
+            if (m_hintFmt) {
+                ctx->DrawTextW(L"尝试其他名称或拼音首字母", 12, m_hintFmt.get(),
+                               D2D1::RectF(panel.left, centerPxY + 28.0f * s, panel.right,
+                                           centerPxY + 52.0f * s),
+                               subB.get());
+            }
+        }
+
+        for (size_t i = 0; i < m_pageSlots.size(); ++i) {
+            const auto& slot = m_pageSlots[i];
+            if (slot.appIndex >= m_allApps.size()) continue;
+            auto& app = m_allApps[slot.appIndex];
+            const bool hover = static_cast<int>(i) == m_hoverCell;
+            const bool pinned = m_callbacks.isPinned && m_callbacks.isPinned(app.target);
+
+            const float inset = kCardGapDip * 0.5f;
+            const D2D1_RECT_F card = D2D1::RectF((slot.xDip + inset) * s, (slot.yDip + inset) * s,
+                                                  (slot.xDip + slot.wDip - inset) * s,
+                                                  (slot.yDip + slot.hDip - inset) * s);
+            const float cardRadius = 10.0f * s;
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(card, cardRadius, cardRadius),
+                                      hover ? cardHoverB.get() : cardB.get());
+            if (hover) {
+                ctx->FillRoundedRectangle(D2D1::RoundedRect(card, cardRadius, cardRadius), accentSoftB.get());
+            }
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(card, cardRadius, cardRadius),
+                                      hover ? cardHoverBorderB.get() : cardBorderB.get(), line);
+
+            const float iconSzDip = std::clamp(slot.hDip * 0.43f, 28.0f, hover ? 52.0f : 48.0f);
+            const float iconSz = iconSzDip * s;
+            const float cx = (slot.xDip + slot.wDip * 0.5f) * s;
+            const float iconY = (slot.yDip + inset + 10.0f - (hover ? 2.0f : 0.0f)) * s;
+
+            if (!app.gpuBitmap && !app.icon.Empty()) {
+                ctx->CreateBitmap(
+                    D2D1::SizeU(static_cast<UINT32>(app.icon.width), static_cast<UINT32>(app.icon.height)),
+                    app.icon.bgra.data(), static_cast<UINT32>(app.icon.width) * 4, bmpProps,
+                    app.gpuBitmap.put());
+            }
+            if (app.gpuBitmap) {
+                const D2D1_RECT_F dst = D2D1::RectF(cx - iconSz * 0.5f, iconY,
+                                                      cx + iconSz * 0.5f, iconY + iconSz);
+                ctx->DrawBitmap(app.gpuBitmap.get(), &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+            } else {
+                const D2D1_RECT_F tile = D2D1::RectF(cx - iconSz * 0.5f, iconY,
+                                                       cx + iconSz * 0.5f, iconY + iconSz);
+                ctx->FillRoundedRectangle(D2D1::RoundedRect(tile, 9.0f * s, 9.0f * s), iconTileB.get());
+                DrawAppGlyph(ctx, cx, iconY + iconSz * 0.5f, iconSz * 0.52f, subB.get());
+            }
+
+            if (pinned) {
+                ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(card.right - 11.0f * s, card.top + 11.0f * s),
+                                                3.2f * s, 3.2f),
+                                 accentB.get());
+            }
+
+            if (m_labelFmt) {
+                const float labelTop = (slot.yDip + inset + 12.0f + iconSzDip + 5.0f) * s;
+                const float labelBottom = card.bottom - 7.0f * s;
+                if (labelBottom > labelTop) {
+                    ctx->DrawTextW(app.name.c_str(), static_cast<UINT32>(app.name.size()), m_labelFmt.get(),
+                                   D2D1::RectF(card.left + 7.0f * s, labelTop, card.right - 7.0f * s,
+                                               labelBottom),
+                                   textB.get());
+                }
             }
         }
 
         ctx->SetTransform(D2D1::Matrix3x2F::Identity());
 
-        // 3. 底部分页指示圆点与操作说明
         const int pages = TotalPages();
         if (pages > 1) {
-            const float dotGap = 14.0f * s;
-            const float totalW = (pages - 1) * dotGap;
-            const float baseX = (m_widthDip * s - totalW) * 0.5f;
-            const float dotY = (m_heightDip - 60.0f) * s;
+            const float gap = 15.0f * s;
+            const float totalW = (pages - 1) * gap + 10.0f * s;
+            const float dotsCenterDip = startLayout ? (390.0f + m_widthDip - 24.0f) * 0.5f
+                                                    : m_widthDip * 0.5f;
+            const float baseX = dotsCenterDip * s - totalW * 0.5f;
+            const float dotY = (m_heightDip - 45.0f) * s;
             for (int p = 0; p < pages; ++p) {
-                const float r = (p == m_page ? 4.2f : 3.2f) * s;
-                ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(baseX + p * dotGap, dotY), r, r),
-                                 p == m_page ? dotActiveB.get() : dotB.get());
+                const float x = baseX + p * gap + (p == m_page ? 5.0f * s : 0.0f);
+                if (p == m_page) {
+                    const D2D1_ROUNDED_RECT active =
+                        D2D1::RoundedRect(D2D1::RectF(x - 7.0f * s, dotY - 2.0f * s,
+                                                       x + 7.0f * s, dotY + 2.0f * s),
+                                         2.0f * s, 2.0f * s);
+                    ctx->FillRoundedRectangle(active, accentB.get());
+                } else {
+                    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, dotY), 2.2f * s, 2.2f), dotB.get());
+                }
             }
         }
 
         if (m_hintFmt) {
-            const wchar_t* hint =
-                L"左键打开应用  ·  右键图标弹出「打开 / 打开文件所在位置 / 固定到程序坞 / 卸载」菜单  ·  滚轮翻页";
+            const wchar_t* hint = L"Enter 打开  ·  ← → 翻页  ·  右键更多操作";
             ctx->DrawTextW(hint, static_cast<UINT32>(wcslen(hint)), m_hintFmt.get(),
-                           D2D1::RectF(0.0f, (m_heightDip - 38.0f) * s, m_widthDip * s,
-                                       (m_heightDip - 14.0f) * s),
-                           dimB.get());
+                           D2D1::RectF(0.0f, (m_heightDip - 28.0f) * s, m_widthDip * s,
+                                       (m_heightDip - 6.0f) * s),
+                           subB.get());
         }
     });
 }
@@ -679,14 +846,22 @@ int LaunchpadWindow::HitTestCell(float dipX, float dipY) const {
     return -1;
 }
 
+int LaunchpadWindow::HitTestPinned(float dipX, float dipY) const {
+    for (size_t i = 0; i < m_pinnedSlots.size(); ++i) {
+        const auto& c = m_pinnedSlots[i];
+        if (dipX >= c.xDip + 2.0f && dipX <= c.xDip + c.wDip - 2.0f &&
+            dipY >= c.yDip + 2.0f && dipY <= c.yDip + c.hDip - 2.0f) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
 bool LaunchpadWindow::IsPointInSearchBox(float dipX, float dipY, bool& outHitClear) const {
     outHitClear = false;
-    const float sbX = (m_widthDip - kSearchBoxWDip) * 0.5f;
-    if (dipX >= sbX && dipX <= sbX + kSearchBoxWDip && dipY >= kSearchBoxYDip &&
-        dipY <= kSearchBoxYDip + kSearchBoxHDip) {
-        if (!m_query.empty() && dipX >= sbX + kSearchBoxWDip - 30.0f) {
-            outHitClear = true;
-        }
+    const D2D1_RECT_F box = SearchBoxRect(m_widthDip);
+    if (dipX >= box.left && dipX <= box.right && dipY >= box.top && dipY <= box.bottom) {
+        if (!m_query.empty() && dipX >= box.right - 34.0f) outHitClear = true;
         return true;
     }
     return false;
@@ -709,12 +884,12 @@ void LaunchpadWindow::ShowAppContextMenu(size_t appIdx, int screenX, int screenY
         {1, L"打开「" + name + L"」", true, false, false, false},
         {2, L"打开文件所在位置", true, false, false, false},
         ContextMenuItem::Separator(),
-        {3, pinned ? L"从程序坞 (Dock) 取消固定" : L"固定到程序坞 (Dock)", true, pinned, false, false},
+        {3, pinned ? L"从程序坞取消固定" : L"固定到程序坞", true, pinned, false, false},
         ContextMenuItem::Separator(),
         {4, L"卸载「" + name + L"」…", true, false, true, false},
     };
 
-    // 弹出右键毛玻璃菜单时保持启动台开启，方便连续固定管理或直接选择卸载/打开位置
+    // 弹出右键菜单时保持启动台开启，方便连续固定管理或直接选择卸载/打开位置
     m_suppressDeactivateHide = true;
     m_contextMenu->Show(screenX, screenY, menu, m_theme, m_dpiScale,
                         [this, name, target, args](int id) {
@@ -779,9 +954,9 @@ LRESULT LaunchpadWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (HIMC himc = ImmGetContext(hwnd)) {
                 COMPOSITIONFORM cf{};
                 cf.dwStyle = CFS_POINT;
-                const float sbX = (m_widthDip - kSearchBoxWDip) * 0.5f;
-                cf.ptCurrentPos = {static_cast<LONG>((sbX + 36.0f) * m_dpiScale),
-                                   static_cast<LONG>((kSearchBoxYDip + kSearchBoxHDip + 4.0f) * m_dpiScale)};
+                const D2D1_RECT_F searchBox = SearchBoxRect(m_widthDip);
+                cf.ptCurrentPos = {static_cast<LONG>((searchBox.left + 40.0f) * m_dpiScale),
+                                   static_cast<LONG>((searchBox.bottom + 4.0f) * m_dpiScale)};
                 ImmSetCompositionWindow(himc, &cf);
                 ImmReleaseContext(hwnd, himc);
             }
@@ -906,15 +1081,18 @@ LRESULT LaunchpadWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             bool dummyClear = false;
             if (IsPointInSearchBox(dipX, dipY, dummyClear)) {
                 SetCursor(LoadCursorW(nullptr, dummyClear ? IDC_HAND : IDC_IBEAM));
-                if (m_hoverCell != -1) {
+                if (m_hoverCell != -1 || m_hoverPinned != -1) {
                     m_hoverCell = -1;
+                    m_hoverPinned = -1;
                     Redraw();
                 }
                 return 0;
             }
-            const int hit = HitTestCell(dipX, dipY);
-            SetCursor(LoadCursorW(nullptr, hit >= 0 ? IDC_HAND : IDC_ARROW));
-            if (hit != m_hoverCell) {
+            const int hitPinned = HitTestPinned(dipX, dipY);
+            const int hit = hitPinned >= 0 ? -1 : HitTestCell(dipX, dipY);
+            SetCursor(LoadCursorW(nullptr, hitPinned >= 0 || hit >= 0 ? IDC_HAND : IDC_ARROW));
+            if (hitPinned != m_hoverPinned || hit != m_hoverCell) {
+                m_hoverPinned = hitPinned;
                 m_hoverCell = hit;
                 Redraw();
             }
@@ -924,6 +1102,13 @@ LRESULT LaunchpadWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_RBUTTONUP: {
             const float dipX = static_cast<float>(GET_X_LPARAM(lParam)) / m_dpiScale;
             const float dipY = static_cast<float>(GET_Y_LPARAM(lParam)) / m_dpiScale;
+            const int hitPinned = HitTestPinned(dipX, dipY);
+            if (hitPinned >= 0 && static_cast<size_t>(hitPinned) < m_pinnedSlots.size()) {
+                POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                ClientToScreen(hwnd, &pt);
+                ShowAppContextMenu(m_pinnedSlots[hitPinned].appIndex, pt.x, pt.y);
+                return 0;
+            }
             const int hit = HitTestCell(dipX, dipY);
             if (hit >= 0 && static_cast<size_t>(hit) < m_pageSlots.size()) {
                 POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
@@ -955,6 +1140,20 @@ LRESULT LaunchpadWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
                 SetFocus(hwnd);
                 Redraw();
+                return 0;
+            }
+
+            const int hitPinned = HitTestPinned(dipX, dipY);
+            if (hitPinned >= 0 && static_cast<size_t>(hitPinned) < m_pinnedSlots.size()) {
+                std::wstring target, args;
+                {
+                    std::lock_guard<std::mutex> lock(m_iconMutex);
+                    const auto& app = m_allApps[m_pinnedSlots[hitPinned].appIndex];
+                    target = app.target;
+                    args = app.args;
+                }
+                Hide();
+                Launcher::Launch(target, args);
                 return 0;
             }
 

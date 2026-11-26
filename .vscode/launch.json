@@ -2,22 +2,28 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Debug MacDock (MSVC)",
+      "name": "Debug MacDock (Release build)",
       "type": "cppvsdbg",
       "request": "launch",
-      "program": "${workspaceFolder}/build/Debug/MacDock.exe",
+      "program": "${workspaceFolder}/build/Release/MacDock.exe",
       "cwd": "${workspaceFolder}",
       "stopAtEntry": false,
       "console": "internalConsole"
     },
     {
-      "name": "Debug LayoutTests (MSVC)",
+      "name": "Debug LayoutTests (Release build)",
       "type": "cppvsdbg",
       "request": "launch",
-      "program": "${workspaceFolder}/build/Debug/LayoutTests.exe",
+      "program": "${workspaceFolder}/build/Release/LayoutTests.exe",
       "cwd": "${workspaceFolder}",
       "stopAtEntry": false,
       "console": "internalConsole"
+    },
+    {
+      "name": "Attach to MacDock",
+      "type": "cppvsdbg",
+      "request": "attach",
+      "processId": "${command:pickProcess}"
     }
   ]
 }

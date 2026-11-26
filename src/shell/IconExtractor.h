@@ -21,6 +21,12 @@ IconBitmap Extract(const std::wstring& target, int desiredSizePx = 256);
 // 提取系统内置 Stock 图标（如回收站空/满 SIID_RECYCLER / SIID_RECYCLERFULL），优先 256px。
 IconBitmap ExtractStock(SHSTOCKICONID siid, int desiredSizePx = 256);
 
+// 从系统 DLL 提取指定图标资源（如 imageres.dll,174 / shell32.dll,27）。
+IconBitmap ExtractResource(const std::wstring& modulePath, int resourceId, int desiredSizePx = 256);
+
+// 渲染 Windows 11 自带 Segoe Fluent Icons 字形（如 0xE7E8 PowerButton）为透明图标。
+IconBitmap ExtractFluentGlyph(wchar_t glyph, int desiredSizePx = 256);
+
 // 将 HICON 转换为预乘 BGRA 位图。
 IconBitmap FromHIcon(HICON hIcon, int targetSize = 256);
 

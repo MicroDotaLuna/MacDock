@@ -61,37 +61,26 @@ void DockEffects::RenderIndicator() {
         if (m_indicatorStyle == L"none") {
             return;
         }
+        // Win11 任务栏风格：图标正下方的短横线（AccentFill），无发光无 macOS 圆点
+        winrt::com_ptr<ID2D1SolidColorBrush> coreB;
+        ctx->CreateSolidColorBrush(dot.ToD2D(), coreB.put());
         if (m_indicatorStyle == L"pill") {
-            const float pw = 11.5f * m_dpiScale;
-            const float ph = 3.0f * m_dpiScale;
-            winrt::com_ptr<ID2D1SolidColorBrush> glowB, coreB;
-            ctx->CreateSolidColorBrush(
-                m_theme.dark ? D2D1::ColorF(0.28f, 0.72f, 1.0f, 0.34f)
-                             : D2D1::ColorF(0.06f, 0.48f, 0.96f, 0.28f),
-                glowB.put());
-            ctx->CreateSolidColorBrush(
-                m_theme.dark ? D2D1::ColorF(0.76f, 0.92f, 1.0f, 0.96f) : dot.ToD2D(), coreB.put());
-            ctx->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(cx - pw * 0.60f, cy - ph * 0.78f, cx + pw * 0.60f, cy + ph * 0.78f),
-                                  ph, ph),
-                glowB.get());
+            // pill 模式稍长的下划线
+            const float pw = 13.0f * m_dpiScale;
+            const float ph = 2.5f * m_dpiScale;
             ctx->FillRoundedRectangle(
                 D2D1::RoundedRect(D2D1::RectF(cx - pw * 0.5f, cy - ph * 0.5f, cx + pw * 0.5f, cy + ph * 0.5f),
                                   ph * 0.5f, ph * 0.5f),
                 coreB.get());
             return;
         }
-
-        const float radius = 2.0f * m_dpiScale;
-        D2D1_COLOR_F glowColor = dot.ToD2D();
-        glowColor.a *= 0.28f;
-        winrt::com_ptr<ID2D1SolidColorBrush> glowBrush;
-        ctx->CreateSolidColorBrush(glowColor, glowBrush.put());
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius * 1.45f, radius * 1.45f), glowBrush.get());
-
-        winrt::com_ptr<ID2D1SolidColorBrush> coreBrush;
-        ctx->CreateSolidColorBrush(dot.ToD2D(), coreBrush.put());
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius), coreBrush.get());
+        // dot 模式：Win11 默认下划线
+        const float pw = 9.0f * m_dpiScale;
+        const float ph = 2.0f * m_dpiScale;
+        ctx->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(cx - pw * 0.5f, cy - ph * 0.5f, cx + pw * 0.5f, cy + ph * 0.5f),
+                              ph * 0.5f, ph * 0.5f),
+            coreB.get());
     });
 }
 

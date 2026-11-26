@@ -10,11 +10,11 @@
 class CompositionHost;
 class GraphicsDevice;
 
-// 1:1 macOS 神奇效果（Genie Effect）高性能硬件加速窗口收敛引擎（v3.2 极速重写）：
-// • 桌面极速 BitBlt 捕获（< 1.5ms，仅在被遮挡时回退 PrintWindow）+ D2D1_ALPHA_MODE_IGNORE（零 CPU 像素遍历）
-// • 紧凑包围盒动态裁剪画布 + 0.68× 渲染分辨率硬件上采样（填充带宽降低 6~12 倍，告别 4K 全屏重绘卡顿）
-// • 彻底移除抖动的 WM_TIMER，由 DockWindow::Step()（DCompositionWaitForCompositorClock 60~240Hz VSync）原生驱动
-// • 异步 ShowWindowAsync 最小化并后置计时起点，首帧零卡顿、全程顺滑不掉帧
+// Windows 11 Fluent 窗口收敛动画（保留 Genie 交互名称）：
+// • 桌面快速 BitBlt 捕获（< 1.5ms，仅在被遮挡时回退 PrintWindow）+ D2D1_ALPHA_MODE_IGNORE（零 CPU 像素遍历）
+// • 紧凑包围盒动态裁剪画布 + 0.68× 渲染分辨率硬件上采样，降低高分辨率屏幕填充带宽
+// • 由 DockWindow::Step() 在 VSync 时钟上逐帧驱动，无独立 WM_TIMER
+// • 异步 ShowWindowAsync 最小化并后置计时起点，细描边与 #0078D7 收束提示不改变捕获流程
 class GenieMinimizeOverlay {
 public:
     using WakeCallback = std::function<void()>;
@@ -29,10 +29,10 @@ public:
     // 轻量级缓存当前前台可见窗口快照（采用 <1.5ms 快速 BitBlt，不阻塞主线程）。
     void CacheWindowSnapshot(HWND hwnd);
 
-    // 捕获窗口画面（若已最小化则取最近缓存帧）并立即启动「咻」一下吸入目标屏幕坐标的神奇漏斗动画。
+    // 捕获窗口画面（若已最小化则取最近缓存帧）并立即启动吸入目标屏幕坐标的窗口收敛动画。
     bool MinimizeWindowWithGenie(HWND hwnd, int targetScreenX, int targetScreenY, HMONITOR monitor);
 
-    // 当检测到外部已触发最小化事件时，使用缓存帧播放吸入目标 Dock 坐标的神奇动画。
+    // 当检测到外部已触发最小化事件时，使用缓存帧播放吸入目标 Dock 坐标的收敛动画。
     bool PlayGenieForMinimizedHwnd(HWND hwnd, int targetScreenX, int targetScreenY, HMONITOR monitor);
 
     // 由 DockWindow::Step() 在 VSync 时钟上每帧推进，返回是否仍在播放动画。

@@ -1,97 +1,124 @@
 <div align="center">
 
-<img src="docs/images/og-cover.jpg" alt="MacDock v3.2 Banner" width="100%" />
+<img src="docs/images/og-cover.jpg" alt="WIN DOCK v3.2" width="100%" />
 
-# MacDock v3.2 — Native C++20 iOS 26 Liquid Glass macOS Suite for Windows
+# WIN DOCK v3.2
 
-**Zero Electron · Zero WebView · ~1.5 MB Static Binary · 0.0% Idle CPU · 60–240 Hz Physical Springs**
+**A native Windows 11-style desktop enhancement suite**
 
-[![Version](https://img.shields.io/badge/Release-v3.2.0-0A84FF?style=for-the-badge)](https://github.com/wanghcongcong-lulu/MacDock/releases/latest)
-[![Stars](https://img.shields.io/github/stars/wanghcongcong-lulu/MacDock?style=for-the-badge&color=FF9F0A)](https://github.com/wanghcongcong-lulu/MacDock/stargazers)
-[![OS](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-5E5CE6?style=for-the-badge)](https://macdock-win.pages.dev)
-[![Size](https://img.shields.io/badge/Core-1.48%20MB-30D158?style=for-the-badge)](#architecture--performance)
-[![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0.0%25-30D158?style=for-the-badge)](#architecture--performance)
+C++20 / Win32 / Direct3D 11 / Direct2D / Windows.UI.Composition. No Electron, no WebView, no external runtime.
+
+[![Version](https://img.shields.io/badge/Version-v3.2.0-0A84FF?style=for-the-badge)](https://github.com/MicroDotaLuna/MacDock/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-5E5CE6?style=for-the-badge)](https://github.com/MicroDotaLuna/MacDock)
 [![License](https://img.shields.io/badge/License-MIT-BF5AF2?style=for-the-badge)](LICENSE)
 
-[🌐 Official Website & Live Web Demo](https://macdock-win.pages.dev) · [⬇️ GitHub Releases](https://github.com/wanghcongcong-lulu/MacDock/releases/latest) · [中文说明](README.md)
+[GitHub repository](https://github.com/MicroDotaLuna/MacDock) · [Releases](https://github.com/MicroDotaLuna/MacDock/releases/latest) · [中文说明](README.md)
 
-> Created & maintained by **爱运动的Cc**
+Based on the original MacDock repository by 爱运动的Cc: https://github.com/wanghcongcong-lulu/MacDock
 
 </div>
 
 ---
 
-## ✨ What is MacDock?
+## What it is
 
-Most desktop dock utilities for Windows are bloated Electron/WebView wrappers consuming hundreds of megabytes of RAM, causing micro-stutters in games, or patching risky system files.
+WIN DOCK brings the dock, top status bar, Launchpad and settings into one Windows 11-style interface. Theme color, opacity, blur and material are configured once and synchronized across all three main surfaces.
 
-**MacDock** is written from the ground up in **pure native C++20** directly targeting **Win32, Direct3D 11, Direct2D 1.1, and Windows.UI.Composition** with a static CRT (`/MT`). It delivers a complete **macOS + iOS 26 Liquid Glass** experience on Windows 10/11 in a **~1.5 MB zero-dependency executable** that sleeps at **0.0% CPU** when idle and restores your Windows desktop **100% cleanly** upon exit.
-
----
-
-## 🖼️ Showcase
-
-| Liquid Glass Dock & Fisheye Magnification | Full-Color Collapsible Tray & Liquid Glass Control Center |
-| :---: | :---: |
-| ![Hero Desktop](docs/images/hero-desktop.jpg) | ![Control Center & Tray](docs/images/control-center-tray.jpg) |
-
-| Dual-Form Dynamic Island & Top-Right Notifications | Borderless 3D Stage Manager & Smooth Genie Minimize |
-| :---: | :---: |
-| ![Dynamic Island](docs/images/dynamic-island-notif.jpg) | ![3D Stage Manager](docs/images/stage-manager-3d.jpg) |
-
-| Native VSync Genie Funnel Effect | Editable Right-Side Dock & 8 Interactive Widgets |
-| :---: | :---: |
-| ![Genie Effect](docs/images/genie-minimize.jpg) | ![Widgets & Dock Editing](docs/images/widgets-dock-edit.jpg) |
+It is built on the native Windows graphics stack and keeps the Dynamic Island, live window previews, Stage Manager, desktop widgets and notification center. The red/yellow/green window-control feature has been removed.
 
 ---
 
-## 🚀 Key Highlights (v3.2.0)
+## Dock
 
-- **iOS 26 Liquid Glass Aesthetic**: Real-time refractive frosted glass, optical specular rims, and spring-damped interactions across Dock, Menu Bar, Control Center, Notifications, and Widgets.
-- **Full-Color Background Tray with Collapse & Pinning**: Enumerates all background tray apps even when the Windows taskbar is hidden, renders crisp full-color icons, and lets you collapse overflow apps or pin favorites directly to the top bar.
-- **Dual-Form Dynamic Island (Capsule / MacBook Notch) + Top-Right Notifications**: Switch seamlessly between floating capsule and top-anchored MacBook notch with live audio spectrum and synced lyrics; intercepts native Windows bottom-right toasts and routes clean glass notifications to the top-right corner.
-- **Borderless 3D Stage Manager & VSync Genie Minimize**: Floating 3D-tilted live window cards on the left edge with app badges, plus a silky-smooth multi-strip Genie funnel minimize effect straight into the Dock.
-- **Fully Editable Dock & 5 Premium Themes**: Drag-to-reorder both app icons and right-side utility modules, puff-of-smoke removal, Gaussian fisheye zoom, built-in music capsule with synced lyrics, and crisp macOS squircle icon replacement.
-- **8 Interactive Desktop Widgets**: Analog Clock, Weather, Calendar, System Monitor, **Click-to-Type Sticky Note**, Battery Health, Spinning Vinyl Lyrics, and Pomodoro Timer.
-- **GPU-Cached Launchpad & Spotlight Calculator**: Instant app search (including Pinyin initials), right-click open location/uninstall, and `Alt + Q` Spotlight launcher with live math evaluation.
-- **Optional macOS Window Traffic Lights**: Adds top-left red/yellow/green window controls with 100% lossless restoration when toggled off or exited.
-
----
-
-## 📦 Download
-
-| Edition | File | Size | SHA-256 |
-|---|---|---|---|
-| **Windows Installer (Recommended)** | `MacDock-Setup-3.2.0-x64.exe` | `1.85 MB` | `C94EC7717A6328B5D7D6948F4E0947DC6EA8EBCEAB23D3F129A510849991D4C4` |
-| **Portable ZIP** | `MacDock-v3.2.0-win64-portable.zip` | `738 KB` | `DB4507D271ECD6A6D3FF2B9236644896DEDB1D2FCA595E7ACF1072BF0FC60BD0` |
-
-Direct fast mirror: **[https://macdock-win.pages.dev/#download](https://macdock-win.pages.dev/#download)**
+- Centered at the bottom of the screen with the Windows 11 Start logo.
+- Pinned apps and running apps are kept separate; running unpinned apps no longer disappear unexpectedly.
+- Clicking an inactive window activates it; clicking the active window minimizes it; minimized windows can be restored from the dock.
+- Live window previews and a smooth minimize animation are supported.
+- Right-side modules include music, downloads, system tray, power center and Recycle Bin. They can be reordered and given custom icons individually.
+- The system tray and power icons are taken from the current Windows installation: the native notification icon for the tray and the Segoe Fluent Icons `PowerButton` glyph for power.
+- Recycle Bin uses the Windows name instead of “Trash”.
 
 ---
 
-## ⚡ Architecture & Performance
+## Top status bar
 
-![Native C++20 Specs](docs/images/native-cpp-specs.jpg)
-
-- **Stack**: `C++20` · `Win32` · `Direct3D 11` · `Direct2D 1.1` · `DirectWrite` · `Windows.UI.Composition` · Static CRT (`/MT`)
-- **Zero external runtime DLLs** — runs immediately on stock Windows 10 (1903+) and Windows 11 x64.
+- Shows real background applications in their original colors, with collapse and pin controls.
+- Status icons include Wi-Fi, Bluetooth, display, volume, battery, search, Control Center and clock.
+- Scroll over volume or brightness to adjust it. A blue HUD appears below the icon and clearly says whether it is adjusting sound or display brightness. The volume step is configurable.
+- Right-click a status icon to open the matching Windows settings page. The Sound panel can switch the default audio output device.
+- Right-clicking a background app tries to open that application's real tray context menu. If the native taskbar is hidden, WIN DOCK falls back to its built-in menu.
 
 ---
 
-## 🛠️ Building from Source
+## Appearance and settings
 
-Requirements: Windows 10/11 x64, Visual Studio 2022 (or Build Tools with Desktop C++ & Windows SDK), CMake 3.24+, Ninja.
+- Theme color, background opacity, blur strength and Mica / Acrylic / Solid materials apply to the dock, status bar and Launchpad together.
+- The status bar supports rounded corners, configurable width and height, mouse-leave hiding and occlusion hiding.
+- An optional schedule switches Windows between light and dark themes at custom times.
+- The Dynamic Island is configured under Appearance and supports capsule and notch styles.
+- Settings are organized into seven pages: Appearance, Dock, Status Bar, Notifications, Windows & Stage Manager, Desktop Widgets, and Launchpad & Shortcuts.
+
+---
+
+## Other features
+
+- Launchpad opens in the center of the screen and supports app search, pinning and uninstalling.
+- Spotlight supports English, Chinese and Pinyin-initial search plus live calculation.
+- Stage Manager shows live window previews on the left and can replace `Alt + Tab`.
+- Desktop widgets include clock, weather, calendar, system monitor, click-to-type note, battery health, music lyrics and Pomodoro timer.
+- Notifications can be routed to the top-right corner or replace native bottom-right toasts.
+
+---
+
+## Shortcuts
+
+| Shortcut | Function |
+| --- | --- |
+| `Alt + Space` | Open Launchpad |
+| `Alt + Q` | Open Spotlight |
+| `Alt + Tab` | Switch windows when Stage Manager replacement is enabled |
+
+Launchpad, Spotlight and Stage Manager shortcuts can be changed in Settings.
+
+---
+
+## Build from source
+
+Requirements: Windows 10 / 11 x64, Visual Studio 2022 or Build Tools, CMake 3.24+ and Ninja.
 
 ```powershell
-# Clean Release build -> dist\MacDock.exe
+# Build Release -> dist\MacDock.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Clean
 
-# Build installer & portable archive -> dist\
+# Run tests
+powershell -NoProfile -Command "ctest --test-dir build/Release --output-on-failure"
+
+# Package installer and portable archive
 powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 3.2.0 -Clean
 ```
 
 ---
 
-## 📄 License
+## Structure
 
-Released under the [MIT License](LICENSE). Copyright © 2026 **爱运动的Cc**.
+- `src/app/`: configuration, theme and scheduled theme switching
+- `src/dock/`: dock, window tracking, previews and drag-and-drop
+- `src/ui/`: status bar, Dynamic Island, Launchpad, settings and Control Center
+- `src/render/`: Composition glass surfaces and drawing utilities
+- `src/shell/`: icon extraction, system audio, tray bridge, launcher and taskbar control
+- `installer/`: native installer
+- `tests/`: layout tests
+
+---
+
+## Known limitations
+
+- When WIN DOCK completely hides the native Windows taskbar, a third-party application cannot open its own tray context menu. WIN DOCK uses its built-in menu in that case, while “Open main window” still restores hidden windows.
+- System icons are extracted at runtime from the current Windows resources and font; no Microsoft icon files are bundled.
+- The icon-pack feature has been removed. The dock uses native Windows icons by default.
+
+---
+
+## License
+
+MIT License.

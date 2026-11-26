@@ -10,6 +10,7 @@
 #include "shell/TrayBridge.h"
 #include "shell/UserProfile.h"
 #include "ui/ControlCenterWindow.h"
+#include "ui/LevelHudWindow.h"
 
 class CompositionHost;
 class ContextMenuWindow;
@@ -24,12 +25,11 @@ public:
     struct Callbacks {
         std::function<void()> onOpenPreferences;
         std::function<void(ControlPanelMode mode, int anchorScreenX)> onOpenControlPanel;
-        std::function<void()> onToggleNotificationCenter;
+        std::function<void(int anchorRightPx)> onToggleNotificationCenter;
         std::function<void()> onToggleSpotlight;
         std::function<void()> onToggleLaunchpad;
         std::function<void()> onToggleMissionControl;
         std::function<void()> onToggleStageManager;
-        std::function<void()> onToggleWindowTrafficLights;
         std::function<void()> onToggleDesktopIcons;
         std::function<void()> onToggleNativeTaskbar;
         std::function<void(int anchorScreenX, int anchorScreenY)> onOpenTrayDrawer;
@@ -37,7 +37,6 @@ public:
         std::function<void(const std::wstring& pinKey)> onTogglePinTrayApp;
         std::function<bool()> isNativeTaskbarHidden;
         std::function<bool()> isStageManagerEnabled;
-        std::function<bool()> isWindowTrafficLightsEnabled;
         std::function<size_t()> getUnreadNotificationCount;
         std::function<HWND()> getForegroundWindow;
         std::function<void()> onQuit;
@@ -52,10 +51,16 @@ public:
                     ContextMenuWindow& contextMenu, Callbacks callbacks);
     void Configure(bool enabled, bool reserveTop, HMONITOR monitor, float dpiScale, const Theme& theme,
                    bool trayCollapsed = false, const std::vector<std::wstring>& pinnedTrayApps = {},
-                   float widthPercent = 100.0f);
+                   float widthPercent = 100.0f, float heightDip = 28.0f,
+                   float trayIconSize = 18.0f, float trayIconCorner = 4.0f,
+                   float trayCustomScale = 1.0f, float trayCustomCorner = 4.0f);
     void SyncTrayPreferences(bool trayCollapsed, const std::vector<std::wstring>& pinnedTrayApps);
+    void SetVolumeStep(float step);
     void ApplyTheme(const Theme& theme);
     void SetActiveAppName(const std::wstring& appName);
+    void SetAutoHide(bool autoHide);
+    void SetOccludedHide(bool occluded);   // 窗口遮挡顶部时智能隐藏（与鼠标 autoHide 独立叠加）
+    void SetTrayCustomIcon(const std::wstring& path);
     void RefreshStatus();
     void Shutdown();
 
@@ -65,6 +70,8 @@ public:
     const std::wstring& UserDisplayName() const { return m_userProfile.displayName; }
     HWND Hwnd() const { return m_hwnd; }
     int HeightPx() const { return m_heightPx; }
+    int RightPx() const { return m_barLeftPx + m_widthPx; }
+    int LeftPx() const { return m_barLeftPx; }
 
 private:
     enum class BarItemId {
@@ -95,12 +102,20 @@ private:
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK WheelHookProc(int code, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+    void InstallWheelHook();
+    void UninstallWheelHook();
+    void AdjustFromWheel(BarItemId item, int steps);
+    void ShowLevelHud(BarItemId item, int percent);
+    static MenuBarWindow* s_wheelInstance;
 
     bool IsTrayAppPinned(const std::wstring& pinKey) const;
     void RegisterTopAppBar();
     void UnregisterTopAppBar();
     void RebuildLayout();
+    void ApplyVisibility();  // 综合 m_autoHidden / m_occludedHidden 决定显示或隐藏
     void Redraw();
     int HitTest(float dipX) const;
     void HandleItemClick(const BarHitItem& item, bool rightClick);
@@ -120,6 +135,7 @@ private:
     winrt::com_ptr<IDWriteTextFormat> m_regFmt;
     winrt::com_ptr<IDWriteTextFormat> m_batInsideFmt;
     winrt::com_ptr<IDWriteTextFormat> m_smallBadgeFmt;
+    winrt::com_ptr<IDWriteTextFormat> m_iconFmt;
 
     bool m_enabled = false;
     bool m_reserveTop = false;
@@ -134,6 +150,13 @@ private:
     int m_heightPx = 28;
     float m_widthDip = 1920.0f;
     float m_widthPercent = 100.0f;
+    float m_heightDip = 28.0f;
+    float m_trayIconSize = 18.0f;
+    float m_trayIconCorner = 4.0f;
+    IconBitmap m_trayCustomIcon;
+    float m_trayCustomScale = 1.0f;
+    float m_trayCustomCorner = 4.0f;
+    float m_volumeStep = 0.04f;
 
     std::wstring m_activeAppName = L"桌面";
     std::wstring m_clockText;
@@ -144,10 +167,16 @@ private:
     size_t m_unreadNotifs = 0;
     int m_bgRefreshCounter = 0;
     bool m_trayCollapsed = false;
+    bool m_autoHide = false;
+    bool m_autoHidden = false;
+    bool m_occludedHidden = false;
     size_t m_hiddenBgCount = 0;
     std::vector<std::wstring> m_pinnedTrayApps;
     std::vector<BackgroundTrayApp> m_bgApps;
 
     std::vector<BarHitItem> m_items;
     int m_hoverIndex = -1;
+    HHOOK m_wheelHook = nullptr;
+    CompositionHost* m_host = nullptr;
+    LevelHudWindow m_levelHud;
 };

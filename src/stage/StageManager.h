@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "app/Theme.h"
+#include "render/GlassSurfaceWindow.h"
 #include "shell/IconExtractor.h"
 #include "shell/WindowTracker.h"
 #include "stage/StageLogic.h"
@@ -14,11 +15,11 @@
 class CompositionHost;
 class GraphicsDevice;
 
-// 1:1 还原 macOS 原生台前调度（Stage Manager）：
-// • 无外层呆板底框！每组窗口直接悬浮在桌面左侧壁纸之上
-// • 真实 3D 透视侧倾窗口缩略卡片（左侧略高、右侧内收梯形透视 + 多窗错位层叠 + 柔和立体投影）
-// • 每张侧倾窗口左下角叠放高清圆角超椭圆应用图标徽章（与 macOS 原生视觉完全一致）
-// • 点击切换舞台，Shift+点击合并多应用做联合分屏舞台，舞台内窗口自动避让左侧预览区
+// Windows 11 Fluent 台前调度侧栏：
+// • 中性 Mica/Acrylic 底板、圆角窗口组卡片与细描边
+// • 正面实时缩略图 + 轻量错位叠层，保留多窗口分组数量提示
+// • 点击切换舞台，Shift+点击合并多应用做联合分屏舞台
+// • 舞台内窗口自动避让左侧预览区，并保留贴边自动隐藏
 class StageManager {
 public:
     StageManager() = default;
@@ -51,8 +52,8 @@ private:
         IconBitmap appIcon;
         float xDip = 0.0f;
         float yDip = 0.0f;
-        float wDip = 148.0f;
-        float hDip = 112.0f;
+        float wDip = 156.0f;
+        float hDip = 124.0f;
     };
 
     static LRESULT CALLBACK StripWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -71,15 +72,12 @@ private:
 
     HWND m_stripHwnd = nullptr;
     HWND m_triggerHwnd = nullptr;
-    CompositionHost* m_host = nullptr;
+    GlassSurfaceWindow m_glass;
     GraphicsDevice* m_gfx = nullptr;
 
-    wuc::Desktop::DesktopWindowTarget m_target{nullptr};
-    wuc::ContainerVisual m_root{nullptr};
-    wuc::SpriteVisual m_canvas{nullptr};
-    wuc::CompositionDrawingSurface m_surface{nullptr};
     winrt::com_ptr<IDWriteTextFormat> m_badgeFmt;
     winrt::com_ptr<IDWriteTextFormat> m_tipFmt;
+    winrt::com_ptr<IDWriteTextFormat> m_labelFmt;
 
     bool m_enabled = false;
     bool m_autoHide = true;

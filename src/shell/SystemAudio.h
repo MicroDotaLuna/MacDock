@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct BatteryInfo {
     bool hasBattery = false;
@@ -24,11 +25,21 @@ struct SystemMetrics {
 
 class SystemAudio {
 public:
+    struct OutputDevice {
+        std::wstring id;
+        std::wstring name;
+        bool isDefault = false;
+    };
+
     // 系统主音量 [0.0, 1.0] 与静音状态（Core Audio IAudioEndpointVolume）
     static bool GetVolume(float& outLevel, bool& outMuted);
     static bool SetVolume(float level);
     static bool SetMute(bool muted);
     static bool AdjustVolume(float delta);
+
+    // 输出设备：枚举当前可用的播放设备并切换系统默认输出
+    static std::vector<OutputDevice> EnumerateOutputDevices();
+    static bool SetDefaultOutputDevice(const std::wstring& deviceId);
 
     // 物理显示器亮度 [0.0, 1.0]（DDC/CI dxva2，部分笔记本/虚拟屏可能返回 false）
     static bool GetBrightness(HMONITOR monitor, float& outLevel);

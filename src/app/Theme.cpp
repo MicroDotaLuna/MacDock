@@ -32,20 +32,20 @@ Theme Theme::Dark(bool transparency) {
     Theme t;
     t.dark = true;
     t.transparency = transparency;
-    // iOS 26 / macOS Tahoe 液态玻璃（暗色）：低浊度冰透着底 + 明亮折射高光，彻底摒弃死板黑线
-    t.tint = {20, 24, 34, 82};
-    t.solidTint = {28, 30, 38, 232};
-    t.outerBorder = {255, 255, 255, 42};
-    t.innerTop = {255, 255, 255, 132};
-    t.innerBottom = {210, 228, 255, 58};
-    t.separator = {255, 255, 255, 76};
-    t.indicator = {255, 255, 255, 235};
-    t.tooltipTint = {26, 30, 42, 132};
-    t.tooltipSolidTint = {34, 38, 48, 238};
-    t.tooltipBorder = {255, 255, 255, 86};
-    t.tooltipText = {248, 250, 255, 255};
-    t.noiseOpacity = transparency ? 0.012f : 0.008f;
-    t.shadowOpacity = 0.34f;
+    // Windows 11 Fluent (dark): Mica neutral dark gray + Acrylic low-saturation tint + subtle neutral border
+    t.tint = {32, 32, 32, 122};
+    t.solidTint = {32, 32, 32, 240};
+    t.outerBorder = {255, 255, 255, 20};
+    t.innerTop = {255, 255, 255, 40};
+    t.innerBottom = {255, 255, 255, 14};
+    t.separator = {255, 255, 255, 32};
+    t.indicator = {0, 120, 215, 255};
+    t.tooltipTint = {45, 45, 45, 150};
+    t.tooltipSolidTint = {43, 43, 43, 242};
+    t.tooltipBorder = {255, 255, 255, 28};
+    t.tooltipText = {243, 243, 243, 255};
+    t.noiseOpacity = transparency ? 0.004f : 0.0f;
+    t.shadowOpacity = 0.20f;
     return t;
 }
 
@@ -53,20 +53,20 @@ Theme Theme::Light(bool transparency) {
     Theme t;
     t.dark = false;
     t.transparency = transparency;
-    // iOS 26 / macOS Tahoe 液态玻璃（浅色）：晶莹雪白光学着底 + 强折射白边
-    t.tint = {244, 248, 255, 96};
-    t.solidTint = {242, 246, 252, 236};
-    t.outerBorder = {255, 255, 255, 138};
-    t.innerTop = {255, 255, 255, 238};
-    t.innerBottom = {235, 244, 255, 138};
-    t.separator = {18, 24, 38, 52};
-    t.indicator = {24, 28, 36, 220};
-    t.tooltipTint = {248, 250, 255, 146};
-    t.tooltipSolidTint = {244, 247, 252, 240};
-    t.tooltipBorder = {255, 255, 255, 160};
-    t.tooltipText = {20, 22, 28, 255};
-    t.noiseOpacity = transparency ? 0.010f : 0.006f;
-    t.shadowOpacity = 0.22f;
+    // Windows 11 Fluent (light): Mica neutral light gray + Acrylic tint + 1px neutral border
+    t.tint = {243, 243, 243, 180};
+    t.solidTint = {249, 249, 249, 244};
+    t.outerBorder = {0, 0, 0, 18};
+    t.innerTop = {255, 255, 255, 140};
+    t.innerBottom = {0, 0, 0, 10};
+    t.separator = {0, 0, 0, 30};
+    t.indicator = {0, 99, 177, 255};
+    t.tooltipTint = {252, 252, 252, 180};
+    t.tooltipSolidTint = {252, 252, 252, 244};
+    t.tooltipBorder = {0, 0, 0, 24};
+    t.tooltipText = {27, 27, 27, 255};
+    t.noiseOpacity = transparency ? 0.003f : 0.0f;
+    t.shadowOpacity = 0.12f;
     return t;
 }
 
@@ -81,5 +81,38 @@ Theme Theme::WithGlassOpacity(float opacity) const {
     Theme copy = *this;
     const float clamped = std::clamp(opacity, 0.14f, 0.92f);
     copy.tint.a = static_cast<uint8_t>(std::lround(clamped * 255.0f));
+    return copy;
+}
+
+Theme Theme::WithBlur(float blur) const {
+    Theme copy = *this;
+    copy.blurSigma = std::clamp(blur, 6.0f, 44.0f);
+    return copy;
+}
+
+uint8_t Theme::MaskAlpha() const {
+    const int base = static_cast<int>(tint.a);
+    const int alpha = dark ? static_cast<int>(base * 0.95f) + 32
+                           : static_cast<int>(base * 0.92f) + 26;
+    return static_cast<uint8_t>(std::clamp(alpha, 72, 236));
+}
+
+Theme Theme::WithCustomColor(uint8_t r, uint8_t g, uint8_t b) const {
+    Theme copy = *this;
+    if (dark) {
+        copy.tint.r = static_cast<uint8_t>((r * 22 + 32 * 78) / 100);
+        copy.tint.g = static_cast<uint8_t>((g * 22 + 32 * 78) / 100);
+        copy.tint.b = static_cast<uint8_t>((b * 22 + 32 * 78) / 100);
+        copy.solidTint.r = static_cast<uint8_t>((r * 28 + 28 * 72) / 100);
+        copy.solidTint.g = static_cast<uint8_t>((g * 28 + 28 * 72) / 100);
+        copy.solidTint.b = static_cast<uint8_t>((b * 28 + 28 * 72) / 100);
+    } else {
+        copy.tint.r = static_cast<uint8_t>((r * 62 + 249 * 38) / 100);
+        copy.tint.g = static_cast<uint8_t>((g * 62 + 249 * 38) / 100);
+        copy.tint.b = static_cast<uint8_t>((b * 62 + 249 * 38) / 100);
+        copy.solidTint.r = static_cast<uint8_t>((r * 55 + 252 * 45) / 100);
+        copy.solidTint.g = static_cast<uint8_t>((g * 55 + 252 * 45) / 100);
+        copy.solidTint.b = static_cast<uint8_t>((b * 55 + 252 * 45) / 100);
+    }
     return copy;
 }

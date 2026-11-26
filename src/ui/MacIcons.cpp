@@ -245,6 +245,44 @@ void MacIcons::DrawSpeaker(ID2D1DeviceContext* ctx, float cx, float cy, float si
     }
 }
 
+// 需求3: 精致系统托盘入口图标 —— macOS 控制台风格 2x2 圆点阵（四角朝向中心，视觉更轻盈）
+void MacIcons::DrawTrayGrid(ID2D1DeviceContext* ctx, float cx, float cy, float sizePx, ID2D1Brush* brush) {
+    const float u = sizePx / 18.0f;
+    const float sq = 4.6f * u;
+    const float gap = 2.2f * u;
+    const float rad = 1.5f * u;
+    const float x0 = cx - sq - gap * 0.5f;
+    const float y0 = cy - sq - gap * 0.5f;
+    for (int r = 0; r < 2; ++r) {
+        for (int c = 0; c < 2; ++c) {
+            const float rx = x0 + c * (sq + gap);
+            const float ry = y0 + r * (sq + gap);
+            ctx->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(rx, ry, rx + sq, ry + sq), rad, rad), brush);
+        }
+    }
+}
+
+// 需求3: 电源中心图标 —— macOS 电源符号（开口圆环 + 竖杆），纯矢量圆头描边
+void MacIcons::DrawPower(ID2D1DeviceContext* ctx, float cx, float cy, float sizePx, ID2D1Brush* brush) {
+    const float u = sizePx / 18.0f;
+    const float r = 6.2f * u;
+    const float sw = std::max(1.3f, 1.7f * u);
+    auto stroke = MakeRoundStroke(ctx);
+    // 顶部开口圆环：从约 -55° 画到 235°（留顶部缺口）
+    const float a0 = -55.0f * 3.14159265f / 180.0f;
+    const float a1 = 235.0f * 3.14159265f / 180.0f;
+    const int steps = 18;
+    D2D1_POINT_2F prev = D2D1::Point2F(cx + r * cosf(a0), cy + r * sinf(a0));
+    for (int i = 1; i <= steps; ++i) {
+        const float a = a0 + (a1 - a0) * (static_cast<float>(i) / steps);
+        const D2D1_POINT_2F cur = D2D1::Point2F(cx + r * cosf(a), cy + r * sinf(a));
+        ctx->DrawLine(prev, cur, brush, sw, stroke.get());
+        prev = cur;
+    }
+    // 中央竖杆
+    ctx->DrawLine(D2D1::Point2F(cx, cy - 7.4f * u), D2D1::Point2F(cx, cy - 0.8f * u), brush, sw, stroke.get());
+}
 void MacIcons::DrawControlCenter(ID2D1DeviceContext* ctx, float cx, float cy, float sizePx, ID2D1Brush* brush,
                                  ID2D1Brush* dimBrush) {
     const float u = sizePx / 18.0f;
@@ -435,5 +473,31 @@ void MacIcons::DrawDeviceIcon(ID2D1DeviceContext* ctx, float cx, float cy, float
         ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 4.4f * u), 0.9f * u, 0.9f * u), brush);
     } else {
         DrawBluetooth(ctx, cx, cy, sizePx, brush, false);
+    }
+}
+
+// Win11 风格自绘托盘状态指示器：
+//   ^ 形上箭头（展开隐藏托盘图标），左下角可选状态点（0=无，1=通知，2=活动）。
+void MacIcons::DrawTrayIndicator(ID2D1DeviceContext* ctx, float cx, float cy, float sizePx,
+                                 ID2D1Brush* brush, ID2D1Brush* accent, bool hasHidden, int statusLevel) {
+    if (!ctx) return;
+    const float u = sizePx / 18.0f;
+    const float sw = std::max(1.2f, 1.6f * u);
+    auto stroke = MakeRoundStroke(ctx);
+    // 上箭头 chevron: 两条线组成 ^ ，位于中心略偏上
+    const float ax = cx, ay = cy - 1.0f * u;
+    const float arm = 3.6f * u;
+    const float rise = 2.6f * u;
+    ctx->DrawLine(D2D1::Point2F(ax - arm, ay + rise * 0.35f), D2D1::Point2F(ax, ay - rise), brush, sw, stroke.get());
+    ctx->DrawLine(D2D1::Point2F(ax, ay - rise), D2D1::Point2F(ax + arm, ay + rise * 0.35f), brush, sw, stroke.get());
+    // 有隐藏项时在下方加一条极短的横线（Fluent 语义：还有更多）
+    if (hasHidden) {
+        ctx->DrawLine(D2D1::Point2F(ax - 1.8f * u, ay + 3.0f * u), D2D1::Point2F(ax + 1.8f * u, ay + 3.0f * u),
+                      brush, std::max(1.0f, 1.2f * u), stroke.get());
+    }
+    // 状态角标：右下角小圆点，用强调色
+    if (statusLevel > 0 && accent) {
+        const float r = (statusLevel >= 2 ? 2.2f : 1.6f) * u;
+        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 4.6f * u, cy + 4.2f * u), r, r), accent);
     }
 }

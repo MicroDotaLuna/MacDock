@@ -6,13 +6,15 @@
 
 #include "app/Theme.h"
 #include "render/GlassSurfaceWindow.h"
+#include "shell/IconExtractor.h"
 #include "shell/WindowTracker.h"
 
 class CompositionHost;
 class GraphicsDevice;
 
-// 以台前调度替代 Windows 原生 Alt+Tab 的居中毛玻璃任务切换器：
-// 展示所有运行中应用分组的 DWM 实时缩略图卡片，支持连续 Tab / Shift+Tab 切换、松开 Alt 确认、鼠标点击或 Esc 取消。
+// Windows 11 Fluent 任务切换器：
+// 中性 Mica/Acrylic 面板、圆角应用组卡片与实时 DWM 缩略图。
+// 支持 Tab / Shift+Tab 正反循环、松开 Alt 提交、Esc 取消和鼠标选择。
 class StageSwitcherOverlay {
 public:
     using CommitCallback = std::function<void(const TrackedApp&)>;
@@ -34,6 +36,7 @@ public:
 private:
     struct CardSlot {
         TrackedApp app;
+        IconBitmap appIcon;
         HTHUMBNAIL thumb = nullptr;
         float xDip = 0.0f;
         float yDip = 0.0f;
@@ -45,6 +48,7 @@ private:
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     void UnregisterThumbnails();
+    void UnregisterEscapeHotkey();
     void Redraw();
     int HitTestCard(float lx, float ly) const;
 
@@ -61,6 +65,7 @@ private:
     float m_panelW = 640.0f;
     float m_panelH = 240.0f;
     bool m_visible = false;
+    bool m_escapeHotkeyRegistered = false;
     int m_selectedIndex = 0;
     std::vector<CardSlot> m_cards;
 };

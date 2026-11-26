@@ -3,10 +3,9 @@
 #include "core/MathUtil.h"
 #include "render/CompositionHost.h"
 #include "render/GraphicsDevice.h"
-#include "render/LiquidGlass.h"
 #include "ui/ContextMenuWindow.h"
 #include "ui/DesktopWidgetsWindow.h"
-#include "ui/MacIcons.h"
+#include "ui/WhiteSurIcons.h"
 
 #ifndef DWMWA_USE_HOSTBACKDROPBRUSH
 #define DWMWA_USE_HOSTBACKDROPBRUSH 17
@@ -16,8 +15,13 @@ namespace {
 
 constexpr wchar_t kWidgetsClass[] = L"MacDockDesktopWidgetItem";
 constexpr float kShadowPad = 12.0f;
+constexpr float kCardRadius = 12.0f;
+constexpr float kStrokeWidth = 1.0f;
+constexpr float kBackdropBlur = 40.0f;
 constexpr UINT_PTR kTimerWidgetTick = 301;
 constexpr UINT_PTR kTimerNoteCaret = 302;
+
+const D2D1_COLOR_F kAccent = D2D1::ColorF(0.0f, 120.0f / 255.0f, 215.0f / 255.0f, 1.0f);
 
 void WidgetDimensions(const std::wstring& type, float& outW, float& outH) {
     if (type == L"clock") {
@@ -81,6 +85,115 @@ void DrawProgressRing(ID2D1DeviceContext* ctx, float cx, float cy, float rad, fl
         ctx->DrawLine(D2D1::Point2F(cx + std::cos(a0) * rad, cy + std::sin(a0) * rad),
                       D2D1::Point2F(cx + std::cos(a1) * rad, cy + std::sin(a1) * rad), fillB, stroke);
     }
+}
+
+winrt::com_ptr<ID2D1Bitmap1> UploadPremultipliedBitmap(ID2D1DeviceContext* ctx, const IconBitmap& src) {
+    winrt::com_ptr<ID2D1Bitmap1> bmp;
+    if (src.Empty()) return bmp;
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    if (FAILED(ctx->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(src.width),
+                                            static_cast<UINT32>(src.height)),
+                                 src.bgra.data(), static_cast<UINT32>(src.width) * 4, props, bmp.put()))) {
+        return {};
+    }
+    return bmp;
+}
+
+void DrawRoundedImage(ID2D1DeviceContext* ctx, ID2D1Bitmap1* bmp, const D2D1_RECT_F& rect, float radius) {
+    if (!bmp) return;
+    winrt::com_ptr<ID2D1BitmapBrush1> brush;
+    if (FAILED(ctx->CreateBitmapBrush(bmp, brush.put())) || !brush) return;
+    const auto size = bmp->GetSize();
+    const float scale = std::max((rect.right - rect.left) / size.width,
+                                 (rect.bottom - rect.top) / size.height);
+    brush->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) *
+                        D2D1::Matrix3x2F::Translation(rect.left + ((rect.right - rect.left) - size.width * scale) * 0.5f,
+                                                      rect.top + ((rect.bottom - rect.top) - size.height * scale) * 0.5f));
+    brush->SetInterpolationMode1(D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+    brush->SetExtendModeX(D2D1_EXTEND_MODE_CLAMP);
+    brush->SetExtendModeY(D2D1_EXTEND_MODE_CLAMP);
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), brush.get());
+}
+
+void FillTriangle(ID2D1DeviceContext* ctx, D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F c,
+                  ID2D1Brush* brush) {
+    winrt::com_ptr<ID2D1Factory> factory;
+    ctx->GetFactory(factory.put());
+    if (!factory) return;
+    winrt::com_ptr<ID2D1PathGeometry> geometry;
+    if (FAILED(factory->CreatePathGeometry(geometry.put())) || !geometry) return;
+    winrt::com_ptr<ID2D1GeometrySink> sink;
+    if (FAILED(geometry->Open(sink.put())) || !sink) return;
+    sink->BeginFigure(a, D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLine(b);
+    sink->AddLine(c);
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+    ctx->FillGeometry(geometry.get(), brush);
+}
+
+void DrawChevron(ID2D1DeviceContext* ctx, float cx, float cy, float size, bool pointsRight,
+                 ID2D1Brush* brush) {
+    const float d = size * 0.24f;
+    const float stroke = std::max(1.0f, size * 0.14f);
+    if (pointsRight) {
+        ctx->DrawLine(D2D1::Point2F(cx - d, cy - size * 0.5f), D2D1::Point2F(cx + d, cy), brush, stroke);
+        ctx->DrawLine(D2D1::Point2F(cx + d, cy), D2D1::Point2F(cx - d, cy + size * 0.5f), brush, stroke);
+    } else {
+        ctx->DrawLine(D2D1::Point2F(cx + d, cy - size * 0.5f), D2D1::Point2F(cx - d, cy), brush, stroke);
+        ctx->DrawLine(D2D1::Point2F(cx - d, cy), D2D1::Point2F(cx + d, cy + size * 0.5f), brush, stroke);
+    }
+}
+
+// kind: 0=previous, 1=play, 2=pause, 3=next。使用 Fluent 的几何控件，不依赖平台符号字体。
+void DrawMediaControl(ID2D1DeviceContext* ctx, int kind, float cx, float cy, float size, ID2D1Brush* brush) {
+    if (kind == 0 || kind == 3) {
+        const float dir = kind == 0 ? -1.0f : 1.0f;
+        FillTriangle(ctx, D2D1::Point2F(cx + dir * size * 0.08f, cy - size * 0.42f),
+                     D2D1::Point2F(cx + dir * size * 0.50f, cy),
+                     D2D1::Point2F(cx + dir * size * 0.08f, cy + size * 0.42f), brush);
+        const float barX = kind == 0 ? cx - size * 0.56f : cx + size * 0.44f;
+        ctx->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(barX, cy - size * 0.42f, barX + size * 0.10f, cy + size * 0.42f),
+                              size * 0.04f, size * 0.04f),
+            brush);
+        return;
+    }
+    if (kind == 1) {
+        FillTriangle(ctx, D2D1::Point2F(cx - size * 0.34f, cy - size * 0.50f),
+                     D2D1::Point2F(cx + size * 0.48f, cy),
+                     D2D1::Point2F(cx - size * 0.34f, cy + size * 0.50f), brush);
+        return;
+    }
+    const float w = size * 0.20f;
+    ctx->FillRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(cx - size * 0.34f, cy - size * 0.46f, cx - size * 0.34f + w,
+                                      cy + size * 0.46f),
+                          w * 0.35f, w * 0.35f),
+        brush);
+    ctx->FillRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(cx + size * 0.14f, cy - size * 0.46f, cx + size * 0.14f + w,
+                                      cy + size * 0.46f),
+                          w * 0.35f, w * 0.35f),
+        brush);
+}
+
+void DrawMusicNote(ID2D1DeviceContext* ctx, float cx, float cy, float size, ID2D1Brush* brush) {
+    const float stroke = std::max(1.5f, size * 0.085f);
+    ctx->DrawLine(D2D1::Point2F(cx - size * 0.12f, cy + size * 0.28f),
+                  D2D1::Point2F(cx - size * 0.12f, cy - size * 0.38f), brush, stroke);
+    ctx->DrawLine(D2D1::Point2F(cx - size * 0.12f, cy - size * 0.38f),
+                  D2D1::Point2F(cx + size * 0.38f, cy - size * 0.50f), brush, stroke);
+    ctx->DrawLine(D2D1::Point2F(cx + size * 0.38f, cy - size * 0.50f),
+                  D2D1::Point2F(cx + size * 0.38f, cy + size * 0.12f), brush, stroke);
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - size * 0.30f, cy + size * 0.32f),
+                                   size * 0.22f, size * 0.16f),
+                     brush);
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + size * 0.20f, cy + size * 0.16f),
+                                   size * 0.22f, size * 0.16f),
+                     brush);
 }
 
 void DrawWeatherVectorIcon(ID2D1DeviceContext* ctx, int kind, float cx, float cy, float s,
@@ -211,10 +324,11 @@ void DesktopWidgetsWindow::CreateInstance(const WidgetConfig& cfg) {
     const BOOL enableBackdrop = TRUE;
     DwmSetWindowAttribute(inst->hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &enableBackdrop, sizeof(enableBackdrop));
     inst->glass.Attach(inst->hwnd, *m_host, *m_gfx, true);
-    inst->glass.ConfigureCard(inst->widthDip, inst->heightDip, kShadowPad, 24.0f, m_dpiScale, m_theme, 30.0f,
-                              m_theme.dark ? 0.28f : 0.40f);
+    inst->glass.ConfigureCard(inst->widthDip, inst->heightDip, kShadowPad, kCardRadius, m_dpiScale,
+                              m_theme, kBackdropBlur,
+                              m_theme.transparency ? (m_theme.dark ? 0.58f : 0.64f) : 0.96f);
     inst->bigFmt =
-        inst->glass.CreateTextFormat(32.0f, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+        inst->glass.CreateTextFormat(30.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false);
     inst->titleFmt =
         inst->glass.CreateTextFormat(13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true);
     inst->bodyFmt =
@@ -251,6 +365,10 @@ void DesktopWidgetsWindow::Configure(bool enabled, const std::vector<WidgetConfi
     m_theme = theme;
     m_weatherCity = weatherCity;
     m_quickNote = quickNote;
+    m_musicIconKey.clear();
+    m_musicIcon = nullptr;
+    m_musicArtRevision = 0;
+    m_musicArt = nullptr;
 
     DestroyAllInstances();
     if (!m_enabled) return;
@@ -280,7 +398,7 @@ void DesktopWidgetsWindow::ApplyTheme(const Theme& theme) {
     m_theme = theme;
     for (auto& inst : m_instances) {
         if (!inst || !inst->hwnd) continue;
-        inst->glass.ApplyTheme(theme, theme.dark ? 0.28f : 0.40f);
+        inst->glass.ApplyTheme(theme, theme.transparency ? (theme.dark ? 0.58f : 0.64f) : 0.96f);
         RedrawWidget(*inst);
     }
 }
@@ -296,7 +414,7 @@ void DesktopWidgetsWindow::RedrawWidget(WidgetInstance& w) {
     const float s = m_dpiScale;
     const float wPx = w.glass.CardWidthPx();
     const float hPx = w.glass.CardHeightPx();
-    const float rPx = std::round(24.0f * s);
+    const float rPx = std::round(kCardRadius * s);
 
     SYSTEMTIME now{};
     GetLocalTime(&now);
@@ -305,39 +423,66 @@ void DesktopWidgetsWindow::RedrawWidget(WidgetInstance& w) {
     w.glass.DrawForeground([&](ID2D1DeviceContext* ctx) {
         ctx->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
-        winrt::com_ptr<ID2D1SolidColorBrush> outerB, innerB, textB, subB, trackB, blueB, greenB, sunB,
-            cloudB, rainB, redB, pinkB, whiteB, warmTint, pillBg;
-        ctx->CreateSolidColorBrush(m_theme.outerBorder.ToD2D(), outerB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, m_theme.dark ? 0.28f : 0.56f), innerB.put());
+        winrt::com_ptr<ID2D1SolidColorBrush> surfaceB, subtleB, borderB, textB, subB, trackB, accentB,
+            accentSoftB, greenB, sunB, cloudB, rainB, redB, whiteB, pillBg;
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.035f)
+                                                : D2D1::ColorF(1, 1, 1, 0.28f),
+                                   surfaceB.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.06f)
+                                                : D2D1::ColorF(0, 0, 0, 0.035f),
+                                   subtleB.put());
+        D2D1_COLOR_F borderColor = m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.16f)
+                                                : D2D1::ColorF(0, 0, 0, 0.14f);
+        if (w.editingNote) {
+            borderColor = kAccent;
+            borderColor.a = 0.72f;
+        }
+        ctx->CreateSolidColorBrush(borderColor, borderB.put());
         ctx->CreateSolidColorBrush(m_theme.tooltipText.ToD2D(), textB.put());
         D2D1_COLOR_F sc = m_theme.tooltipText.ToD2D();
-        sc.a *= 0.65f;
+        sc.a *= 0.66f;
         ctx->CreateSolidColorBrush(sc, subB.put());
-        ctx->CreateSolidColorBrush(
-            m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.14f) : D2D1::ColorF(0, 0, 0, 0.12f), trackB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(10 / 255.0f, 132 / 255.0f, 1.0f, 0.95f), blueB.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.10f)
+                                                : D2D1::ColorF(0, 0, 0, 0.08f),
+                                   trackB.put());
+        ctx->CreateSolidColorBrush(kAccent, accentB.put());
+        ctx->CreateSolidColorBrush(D2D1::ColorF(kAccent.r, kAccent.g, kAccent.b,
+                                                m_theme.dark ? 0.16f : 0.10f),
+                                   accentSoftB.put());
         ctx->CreateSolidColorBrush(D2D1::ColorF(48 / 255.0f, 209 / 255.0f, 88 / 255.0f, 0.95f), greenB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 0.80f, 0.18f, 0.96f), sunB.put());
-        ctx->CreateSolidColorBrush(
-            m_theme.dark ? D2D1::ColorF(0.95f, 0.97f, 1.0f, 0.92f)
-                         : D2D1::ColorF(0.24f, 0.30f, 0.42f, 0.86f),
-            cloudB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0.32f, 0.72f, 1.0f, 0.95f), rainB.put());
+        ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 185 / 255.0f, 0.0f, 0.96f), sunB.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(0.95f, 0.95f, 0.95f, 0.92f)
+                                                : D2D1::ColorF(0.24f, 0.24f, 0.24f, 0.86f),
+                                   cloudB.put());
+        ctx->CreateSolidColorBrush(kAccent, rainB.put());
         ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 69 / 255.0f, 58 / 255.0f, 0.95f), redB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.28f, 0.46f, 0.96f), pinkB.put());
         ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.98f), whiteB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 0.82f, 0.24f, 0.14f), warmTint.put());
-        ctx->CreateSolidColorBrush(
-            m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.14f) : D2D1::ColorF(0, 0, 0, 0.09f), pillBg.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.08f)
+                                                : D2D1::ColorF(0, 0, 0, 0.05f),
+                                   pillBg.put());
 
-        if (w.cfg.type == L"note") {
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0, 0, wPx, hPx), rPx, rPx),
-                                      warmTint.get());
+        // 中性 Mica/Acrylic 卡片：轻量表面色与 1 DIP 细描边。
+        const float inset = kStrokeWidth * s * 0.5f;
+        const D2D1_ROUNDED_RECT card = D2D1::RoundedRect(
+            D2D1::RectF(inset, inset, wPx - inset, hPx - inset), rPx, rPx);
+        ctx->FillRoundedRectangle(card, w.editingNote ? accentSoftB.get() : surfaceB.get());
+        ctx->DrawRoundedRectangle(card, borderB.get(), kStrokeWidth * s);
+
+        if (w.cfg.type == L"music") {
+            if (m_musicArtRevision != m_mediaSnap.artRevision ||
+                (m_mediaSnap.albumArt.Empty() && m_musicArt)) {
+                m_musicArt = UploadPremultipliedBitmap(ctx, m_mediaSnap.albumArt);
+                m_musicArtRevision = m_mediaSnap.artRevision;
+            }
+            const int iconPx = std::max(16, static_cast<int>(std::lround(52.0f * s)));
+            const std::wstring iconSource = m_mediaSnap.rawAppId.empty() ? m_mediaSnap.sourceApp
+                                                                         : m_mediaSnap.rawAppId;
+            const std::wstring iconKey = iconSource + L"|" + std::to_wstring(iconPx);
+            if (iconKey != m_musicIconKey) {
+                m_musicIconKey = iconKey;
+                m_musicIcon = UploadPremultipliedBitmap(ctx, WhiteSurIcons::TryGet(iconSource, iconPx));
+            }
         }
-
-        // iOS 26 液态玻璃外壳（曲面高光 + 菲涅耳折射光边，无生硬黑线框！）
-        LiquidGlass::DrawGlassShell(ctx, D2D1::RectF(0.0f, 0.0f, wPx, hPx), rPx, m_theme.dark, s,
-                                    w.editingNote);
 
         if (w.cfg.type == L"clock") {
             const float cx = 58.0f * s;
@@ -366,8 +511,8 @@ void DesktopWidgetsWindow::RedrawWidget(WidgetInstance& w) {
                           textB.get(), 2.0f * s);
             ctx->DrawLine(D2D1::Point2F(cx, cy),
                           D2D1::Point2F(cx + std::cos(secA) * 31.0f * s, cy + std::sin(secA) * 31.0f * s),
-                          redB.get(), 1.2f * s);
-            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 3.0f * s, 3.0f * s), redB.get());
+                          accentB.get(), 1.2f * s);
+            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 3.0f * s, 3.0f * s), accentB.get());
 
             wchar_t timeBuf[16]{}, dateBuf[48]{};
             swprintf_s(timeBuf, L"%02u:%02u", now.wHour, now.wMinute);
@@ -412,14 +557,14 @@ void DesktopWidgetsWindow::RedrawWidget(WidgetInstance& w) {
             swprintf_s(ymBuf, L"%d年 %d月", w.calYear, w.calMonth);
             if (w.titleFmt) {
                 ctx->DrawTextW(ymBuf, static_cast<UINT32>(wcslen(ymBuf)), w.titleFmt.get(),
-                               D2D1::RectF(18.0f * s, 14.0f * s, 172.0f * s, 36.0f * s), redB.get());
+                               D2D1::RectF(18.0f * s, 14.0f * s, 172.0f * s, 36.0f * s), accentB.get());
             }
-            if (w.centerFmt) {
-                ctx->DrawTextW(L"<", 1, w.centerFmt.get(),
-                               D2D1::RectF(186.0f * s, 12.0f * s, 208.0f * s, 34.0f * s), textB.get());
-                ctx->DrawTextW(L">", 1, w.centerFmt.get(),
-                               D2D1::RectF(210.0f * s, 12.0f * s, 232.0f * s, 34.0f * s), textB.get());
-            }
+            const D2D1_RECT_F prevMonth = D2D1::RectF(184.0f * s, 10.0f * s, 210.0f * s, 36.0f * s);
+            const D2D1_RECT_F nextMonth = D2D1::RectF(210.0f * s, 10.0f * s, 236.0f * s, 36.0f * s);
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(prevMonth, 6.0f * s, 6.0f * s), subtleB.get());
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(nextMonth, 6.0f * s, 6.0f * s), subtleB.get());
+            DrawChevron(ctx, 197.0f * s, 23.0f * s, 10.0f * s, false, accentB.get());
+            DrawChevron(ctx, 223.0f * s, 23.0f * s, 10.0f * s, true, accentB.get());
             static const wchar_t* kWk[] = {L"日", L"一", L"二", L"三", L"四", L"五", L"六"};
             const float colW = (w.widthDip - 28.0f) / 7.0f;
             for (int c = 0; c < 7; ++c) {
@@ -443,7 +588,7 @@ void DesktopWidgetsWindow::RedrawWidget(WidgetInstance& w) {
                     ctx->FillEllipse(
                         D2D1::Ellipse(D2D1::Point2F(x0 + colW * 0.5f * s, y0 + 10.5f * s), 9.5f * s,
                                       9.5f * s),
-                        redB.get());
+                        accentB.get());
                 }
                 if (w.centerFmt) {
                     const std::wstring ds = std::to_wstring(d);
@@ -480,14 +625,14 @@ void DesktopWidgetsWindow::RedrawWidget(WidgetInstance& w) {
             swprintf_s(cpuLbl, L"CPU 处理器   %.0f%%", m_metrics.cpuPercent);
             swprintf_s(ramLbl, L"内存   %.0f%% (%.1f/%.0fGB)", m_metrics.ramPercent, m_metrics.ramUsedGb,
                        m_metrics.ramTotalGb);
-            drawBar(44.0f, cpuLbl, m_metrics.cpuPercent, blueB.get());
-            drawBar(86.0f, ramLbl, m_metrics.ramPercent, greenB.get());
+            drawBar(44.0f, cpuLbl, m_metrics.cpuPercent, accentB.get());
+            drawBar(86.0f, ramLbl, m_metrics.ramPercent, accentB.get());
         } else if (w.cfg.type == L"battery") {
-            // 组件 6：macOS 电池圆环与预计充满时间组件
+            // 电池圆环使用强调色；充电与低电量保留必要的状态色。
             DrawProgressRing(ctx, 56.0f * s, 69.0f * s, 34.0f * s, 6.5f * s, m_battery.percent / 100.0f,
                              trackB.get(),
                              m_battery.charging ? greenB.get()
-                                                : (m_battery.percent <= 20 ? redB.get() : greenB.get()));
+                                                : (m_battery.percent <= 20 ? redB.get() : accentB.get()));
             if (w.centerFmt) {
                 const std::wstring pct = std::to_wstring(m_battery.percent) + L"%";
                 ctx->DrawTextW(pct.c_str(), static_cast<UINT32>(pct.size()), w.centerFmt.get(),
@@ -515,18 +660,25 @@ void DesktopWidgetsWindow::RedrawWidget(WidgetInstance& w) {
                                subB.get());
             }
         } else if (w.cfg.type == L"music") {
-            // 组件 7：桌面黑胶歌词播放小组件
-            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(46.0f * s, 50.0f * s), 26.0f * s, 26.0f * s),
-                             pinkB.get());
-            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(46.0f * s, 50.0f * s), 7.5f * s, 7.5f * s),
-                             whiteB.get());
+            // 封面优先；无封面时使用 WhiteSur 播放器图标，最后回退到 Fluent 音符。
+            const D2D1_RECT_F artRect = D2D1::RectF(18.0f * s, 20.0f * s, 70.0f * s, 72.0f * s);
+            const D2D1_ROUNDED_RECT artCard = D2D1::RoundedRect(artRect, 10.0f * s, 10.0f * s);
+            ctx->FillRoundedRectangle(artCard, accentSoftB.get());
+            if (m_musicArt) {
+                DrawRoundedImage(ctx, m_musicArt.get(), artRect, 10.0f * s);
+            } else if (m_musicIcon) {
+                ctx->DrawBitmap(m_musicIcon.get(), artRect, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+            } else {
+                DrawMusicNote(ctx, 44.0f * s, 46.0f * s, 26.0f * s, accentB.get());
+            }
+            ctx->DrawRoundedRectangle(artCard, borderB.get(), kStrokeWidth * s);
 
             const std::wstring title =
-                (m_mediaSnap.hasSession && !m_mediaSnap.title.empty()) ? m_mediaSnap.title : L"桌面音乐黑胶";
+                (m_mediaSnap.hasSession && !m_mediaSnap.title.empty()) ? m_mediaSnap.title : L"桌面音乐";
             const std::wstring lyr =
                 !m_mediaSnap.currentLyric.empty()
                     ? (L"♪ " + m_mediaSnap.currentLyric)
-                    : (m_mediaSnap.hasSession ? m_mediaSnap.artist : L"点击封面调起网易云或播放器");
+                    : (m_mediaSnap.hasSession ? m_mediaSnap.artist : L"点击打开音乐播放器");
             if (w.titleFmt) {
                 ctx->DrawTextW(title.c_str(), static_cast<UINT32>(title.size()), w.titleFmt.get(),
                                D2D1::RectF(82.0f * s, 22.0f * s, (w.widthDip - 14.0f) * s, 44.0f * s),
@@ -535,26 +687,23 @@ void DesktopWidgetsWindow::RedrawWidget(WidgetInstance& w) {
             if (w.smallFmt) {
                 ctx->DrawTextW(lyr.c_str(), static_cast<UINT32>(lyr.size()), w.smallFmt.get(),
                                D2D1::RectF(82.0f * s, 48.0f * s, (w.widthDip - 14.0f) * s, 74.0f * s),
-                               m_mediaSnap.hasSyncedLyrics ? pinkB.get() : subB.get());
+                               m_mediaSnap.hasSyncedLyrics ? accentB.get() : subB.get());
             }
 
-            // 底部控制按钮栏
-            ctx->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(18.0f * s, 96.0f * s, (w.widthDip - 18.0f) * s, 132.0f * s),
-                                  11.0f * s, 11.0f * s),
-                pillBg.get());
-            MacIcons::DrawMediaPrev(ctx, 68.0f * s, 114.0f * s, 14.5f * s, textB.get());
-            if (m_mediaSnap.playing) {
-                MacIcons::DrawMediaPause(ctx, 123.0f * s, 114.0f * s, 16.0f * s, pinkB.get());
-            } else {
-                MacIcons::DrawMediaPlay(ctx, 123.0f * s, 114.0f * s, 16.0f * s, textB.get());
-            }
-            MacIcons::DrawMediaNext(ctx, 178.0f * s, 114.0f * s, 14.5f * s, textB.get());
+            // 底部 Fluent 播放控制栏，命中区域保持不变。
+            const D2D1_RECT_F controls = D2D1::RectF(18.0f * s, 96.0f * s, (w.widthDip - 18.0f) * s, 132.0f * s);
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(controls, 8.0f * s, 8.0f * s), pillBg.get());
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(controls, 8.0f * s, 8.0f * s), borderB.get(),
+                                      kStrokeWidth * s);
+            DrawMediaControl(ctx, 0, 68.0f * s, 114.0f * s, 14.5f * s, textB.get());
+            DrawMediaControl(ctx, m_mediaSnap.playing ? 2 : 1, 123.0f * s, 114.0f * s, 16.0f * s,
+                             accentB.get());
+            DrawMediaControl(ctx, 3, 178.0f * s, 114.0f * s, 14.5f * s, textB.get());
         } else if (w.cfg.type == L"pomodoro") {
-            // 组件 8：macOS 专注番茄钟 25 分钟环形倒计时
+            // 25 分钟专注计时器，使用统一的 Windows 11 强调色。
             const float ratio = static_cast<float>(w.pomoRemainSec) / (25.0f * 60.0f);
             DrawProgressRing(ctx, 56.0f * s, 71.0f * s, 35.0f * s, 6.0f * s, ratio, trackB.get(),
-                             w.pomoRunning ? pinkB.get() : blueB.get());
+                             accentB.get());
             wchar_t mmss[24]{};
             swprintf_s(mmss, L"%02d:%02d", w.pomoRemainSec / 60, w.pomoRemainSec % 60);
             if (w.centerFmt) {
@@ -562,39 +711,48 @@ void DesktopWidgetsWindow::RedrawWidget(WidgetInstance& w) {
                                D2D1::RectF(18.0f * s, 59.0f * s, 94.0f * s, 83.0f * s), textB.get());
             }
             if (w.titleFmt) {
-                const wchar_t* ph = w.pomoRunning ? L"专注进行中" : L"macOS 专注番茄钟";
+                const wchar_t* ph = w.pomoRunning ? L"专注进行中" : L"专注计时器";
                 ctx->DrawTextW(ph, static_cast<UINT32>(wcslen(ph)), w.titleFmt.get(),
                                D2D1::RectF(104.0f * s, 26.0f * s, (w.widthDip - 14.0f) * s, 48.0f * s),
                                textB.get());
             }
             const D2D1_RECT_F startBtn = D2D1::RectF(104.0f * s, 60.0f * s, 174.0f * s, 90.0f * s);
             const D2D1_RECT_F resetBtn = D2D1::RectF(180.0f * s, 60.0f * s, 230.0f * s, 90.0f * s);
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(startBtn, 9.0f * s, 9.0f * s),
-                                      w.pomoRunning ? pinkB.get() : blueB.get());
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(resetBtn, 9.0f * s, 9.0f * s), pillBg.get());
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(startBtn, 7.0f * s, 7.0f * s),
+                                      w.pomoRunning ? pillBg.get() : accentB.get());
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(resetBtn, 7.0f * s, 7.0f * s), subtleB.get());
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(startBtn, 7.0f * s, 7.0f * s), borderB.get(),
+                                      kStrokeWidth * s);
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(resetBtn, 7.0f * s, 7.0f * s), borderB.get(),
+                                      kStrokeWidth * s);
             if (w.centerFmt) {
                 const wchar_t* st = w.pomoRunning ? L"暂停" : L"开始";
-                ctx->DrawTextW(st, static_cast<UINT32>(wcslen(st)), w.centerFmt.get(), startBtn, whiteB.get());
+                ctx->DrawTextW(st, static_cast<UINT32>(wcslen(st)), w.centerFmt.get(), startBtn,
+                               w.pomoRunning ? accentB.get() : whiteB.get());
                 ctx->DrawTextW(L"重置", 2, w.centerFmt.get(), resetBtn, textB.get());
             }
             if (w.smallFmt) {
-                ctx->DrawTextW(L"25 分钟深度专注周期", 10, w.smallFmt.get(),
+                ctx->DrawTextW(L"25 分钟深度专注周期", static_cast<UINT32>(wcslen(L"25 分钟深度专注周期")),
+                               w.smallFmt.get(),
                                D2D1::RectF(104.0f * s, 98.0f * s, (w.widthDip - 12.0f) * s, 118.0f * s),
                                subB.get());
             }
         } else {
-            // 组件 5：修复后的桌面快捷便签（直接点击即可打字、中文输入与粘贴！）
+            // 桌面便签：轻点编辑，保留中文输入、换行和粘贴。
+            const D2D1_RECT_F noteBody = D2D1::RectF(12.0f * s, 38.0f * s, (w.widthDip - 12.0f) * s,
+                                                      (w.heightDip - 12.0f) * s);
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(noteBody, 8.0f * s, 8.0f * s), subtleB.get());
             if (w.titleFmt) {
-                const wchar_t* hdr = w.editingNote ? L"正在编辑便签" : L"桌面快捷便签";
+                const wchar_t* hdr = w.editingNote ? L"正在编辑便签" : L"桌面便签";
                 ctx->DrawTextW(hdr, static_cast<UINT32>(wcslen(hdr)), w.titleFmt.get(),
-                               D2D1::RectF(16.0f * s, 12.0f * s, 140.0f * s, 34.0f * s), sunB.get());
+                               D2D1::RectF(16.0f * s, 12.0f * s, 140.0f * s, 34.0f * s), accentB.get());
             }
             if (w.editingNote) {
                 // 右上角「清空」与「完成」按钮
                 const D2D1_RECT_F clrBtn = D2D1::RectF(140.0f * s, 11.0f * s, 182.0f * s, 33.0f * s);
                 const D2D1_RECT_F okBtn = D2D1::RectF(186.0f * s, 11.0f * s, 232.0f * s, 33.0f * s);
                 ctx->FillRoundedRectangle(D2D1::RoundedRect(clrBtn, 7.0f * s, 7.0f * s), pillBg.get());
-                ctx->FillRoundedRectangle(D2D1::RoundedRect(okBtn, 7.0f * s, 7.0f * s), blueB.get());
+                ctx->FillRoundedRectangle(D2D1::RoundedRect(okBtn, 7.0f * s, 7.0f * s), accentB.get());
                 if (w.centerFmt) {
                     ctx->DrawTextW(L"清空", 2, w.centerFmt.get(), clrBtn, textB.get());
                     ctx->DrawTextW(L"完成", 2, w.centerFmt.get(), okBtn, whiteB.get());

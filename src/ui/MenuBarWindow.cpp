@@ -6,6 +6,7 @@
 #include "render/GraphicsDevice.h"
 #include "render/LiquidGlass.h"
 #include "shell/Launcher.h"
+#include "shell/IconExtractor.h"
 #include "shell/SystemControl.h"
 #include "ui/ContextMenuWindow.h"
 #include "ui/MacIcons.h"
@@ -20,7 +21,9 @@ namespace {
 constexpr wchar_t kMenuBarClass[] = L"MacDockMenuBar";
 constexpr float kBarHeightDip = 28.0f;
 constexpr UINT_PTR kTimerClock = 101;
+constexpr UINT_PTR kTimerAutoHide = 102;
 constexpr UINT kTopAppBarCallbackMsg = WM_APP + 31;
+constexpr UINT kMsgWheelAdjust = WM_APP + 40;
 
 std::wstring FormatMacClock() {
     SYSTEMTIME st{};
@@ -34,14 +37,19 @@ std::wstring FormatMacClock() {
 
 }  // namespace
 
+MenuBarWindow* MenuBarWindow::s_wheelInstance = nullptr;
+
 MenuBarWindow::~MenuBarWindow() {
     Shutdown();
 }
 
 void MenuBarWindow::Shutdown() {
     UnregisterTopAppBar();
+    UninstallWheelHook();
+    m_levelHud.Shutdown();
     if (m_hwnd) {
         KillTimer(m_hwnd, kTimerClock);
+        KillTimer(m_hwnd, kTimerAutoHide);
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
@@ -70,11 +78,15 @@ void MenuBarWindow::Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsD
     const BOOL enableBackdrop = TRUE;
     DwmSetWindowAttribute(m_hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &enableBackdrop, sizeof(enableBackdrop));
     m_glass.Attach(m_hwnd, host, gfx, true);
+    m_host = &host;
+    m_levelHud.Initialize(hInst, host, gfx);
 }
 
 void MenuBarWindow::Configure(bool enabled, bool reserveTop, HMONITOR monitor, float dpiScale,
                               const Theme& theme, bool trayCollapsed,
-                              const std::vector<std::wstring>& pinnedTrayApps, float widthPercent) {
+                               const std::vector<std::wstring>& pinnedTrayApps, float widthPercent,
+                               float heightDip, float trayIconSize, float trayIconCorner,
+                               float trayCustomScale, float trayCustomCorner) {
     m_enabled = enabled;
     m_reserveTop = reserveTop;
     m_monitor = monitor ? monitor : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -83,11 +95,18 @@ void MenuBarWindow::Configure(bool enabled, bool reserveTop, HMONITOR monitor, f
     m_trayCollapsed = trayCollapsed;
     m_pinnedTrayApps = pinnedTrayApps;
     m_widthPercent = mathx::Clamp(widthPercent, 40.0f, 100.0f);
+    m_heightDip = mathx::Clamp(heightDip, 22.0f, 64.0f);
+    m_trayIconSize = mathx::Clamp(trayIconSize, 12.0f, 28.0f);
+    m_trayIconCorner = mathx::Clamp(trayIconCorner, 0.0f, 10.0f);
+    m_trayCustomScale = mathx::Clamp(trayCustomScale, 0.4f, 2.0f);
+    m_trayCustomCorner = mathx::Clamp(trayCustomCorner, 0.0f, 16.0f);
 
     if (!m_hwnd) return;
 
     if (!m_enabled) {
         KillTimer(m_hwnd, kTimerClock);
+        UninstallWheelHook();
+        m_levelHud.Hide();
         UnregisterTopAppBar();
         ShowWindow(m_hwnd, SW_HIDE);
         return;
@@ -102,18 +121,28 @@ void MenuBarWindow::Configure(bool enabled, bool reserveTop, HMONITOR monitor, f
     m_widthPx = std::max(320, static_cast<int>(std::lround(monitorW * (m_widthPercent / 100.0f))));
     m_widthPx = std::min(m_widthPx, monitorW);
     m_barLeftPx = m_monLeftPx + (monitorW - m_widthPx) / 2;  // 百分比 <100 时居中
-    m_heightPx = std::max(24, static_cast<int>(std::lround(kBarHeightDip * m_dpiScale)));
+    m_heightPx = std::max(22, static_cast<int>(std::lround(m_heightDip * m_dpiScale)));
     m_widthDip = static_cast<float>(m_widthPx) / m_dpiScale;
 
-    // iOS 26 / macOS Tahoe 通透液态玻璃菜单栏
-    m_glass.ConfigureFullWindow(m_widthPx, m_heightPx, m_dpiScale, m_theme, 28.0f,
-                                m_theme.dark ? 0.28f : 0.36f);
+    m_glass.ConfigureFullWindow(m_widthPx, m_heightPx, m_dpiScale, m_theme, m_theme.blurSigma,
+                                m_theme.tint.a / 255.0f, m_theme.cornerRadius);
     m_boldFmt = m_glass.CreateTextFormat(12.5f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, true);
     m_regFmt = m_glass.CreateTextFormat(12.5f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, true);
     m_batInsideFmt =
         m_glass.CreateTextFormat(9.2f, DWRITE_FONT_WEIGHT_EXTRA_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false);
     m_smallBadgeFmt =
         m_glass.CreateTextFormat(9.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false);
+    m_iconFmt = nullptr;
+    if (m_gfx && m_gfx->DWriteFactory()) {
+        m_gfx->DWriteFactory()->CreateTextFormat(
+            L"Segoe Fluent Icons", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 15.0f * m_dpiScale, L"", m_iconFmt.put());
+        if (m_iconFmt) {
+            m_iconFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            m_iconFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            m_iconFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+    }
 
     SetWindowPos(m_hwnd, HWND_TOPMOST, m_barLeftPx, m_monTopPx, m_widthPx, m_heightPx,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -126,7 +155,13 @@ void MenuBarWindow::Configure(bool enabled, bool reserveTop, HMONITOR monitor, f
 
     m_bgRefreshCounter = 0;
     RefreshStatus();
+    // 需求6修复：ConfigureFullWindow 的 Resize 会清空前景表面；
+    // 形态/尺寸切换(如灵动岛 capsule↔notch 触发全量重配)必须无条件重建并重绘，
+    // 否则 RefreshStatus 的 changed 判定不命中时顶栏会留下一片空白。
+    RebuildLayout();
+    Redraw();
     SetTimer(m_hwnd, kTimerClock, 2000, nullptr);
+    if (m_autoHide) SetTimer(m_hwnd, kTimerAutoHide, 120, nullptr);
 }
 
 void MenuBarWindow::SyncTrayPreferences(bool trayCollapsed, const std::vector<std::wstring>& pinnedTrayApps) {
@@ -143,15 +178,133 @@ bool MenuBarWindow::IsTrayAppPinned(const std::wstring& pinKey) const {
     return std::find(m_pinnedTrayApps.begin(), m_pinnedTrayApps.end(), pinKey) != m_pinnedTrayApps.end();
 }
 
+void MenuBarWindow::SetTrayCustomIcon(const std::wstring& path) {
+    m_trayCustomIcon = path.empty() ? IconBitmap{} : IconExtractor::ExtractFileImage(path, 48);
+    if (m_enabled) Redraw();
+}
+
+void MenuBarWindow::ApplyVisibility() {
+    if (!m_hwnd || !m_enabled) return;
+    const bool shouldHide = m_autoHidden || m_occludedHidden;
+    // 需求1: 隐藏时注销顶部 AppBar 预留区，释放工作区让最大化窗口真正覆盖顶部；
+    //         恢复显示时若需要避让则重新注册。
+    if (shouldHide) {
+        UninstallWheelHook();
+        m_levelHud.Hide();
+        if (m_appBarRegistered) UnregisterTopAppBar();
+    } else if (m_reserveTop && !m_appBarRegistered) {
+        RegisterTopAppBar();
+    }
+    ShowWindow(m_hwnd, shouldHide ? SW_HIDE : SW_SHOW);
+}
+
+void MenuBarWindow::SetVolumeStep(float step) {
+    m_volumeStep = mathx::Clamp(step, 0.01f, 0.20f);
+}
+
+void MenuBarWindow::InstallWheelHook() {
+    if (m_wheelHook || !m_hwnd) return;
+    s_wheelInstance = this;
+    m_wheelHook = SetWindowsHookExW(WH_MOUSE_LL, &MenuBarWindow::WheelHookProc,
+                                    GetModuleHandleW(nullptr), 0);
+    if (!m_wheelHook) s_wheelInstance = nullptr;
+}
+
+void MenuBarWindow::UninstallWheelHook() {
+    if (m_wheelHook) {
+        UnhookWindowsHookEx(m_wheelHook);
+        m_wheelHook = nullptr;
+    }
+    if (s_wheelInstance == this) s_wheelInstance = nullptr;
+}
+
+// 菜单栏是 WS_EX_NOACTIVATE 窗口，系统不会给它派发 WM_MOUSEWHEEL；指针停留在栏内期间
+// 用低级鼠标钩子接管滚轮（离开即卸载），实现与 Windows 原生音量图标一致的滚轮调音。
+LRESULT CALLBACK MenuBarWindow::WheelHookProc(int code, WPARAM wParam, LPARAM lParam) {
+    MenuBarWindow* self = s_wheelInstance;
+    if (code == HC_ACTION && self && wParam == WM_MOUSEWHEEL && self->m_enabled && self->m_hwnd &&
+        IsWindowVisible(self->m_hwnd)) {
+        const auto* mouse = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
+        RECT rc{};
+        if (GetWindowRect(self->m_hwnd, &rc) && PtInRect(&rc, mouse->pt)) {
+            POINT client = mouse->pt;
+            ScreenToClient(self->m_hwnd, &client);
+            const int hit = self->HitTest(static_cast<float>(client.x) / self->m_dpiScale);
+            if (hit >= 0 && static_cast<size_t>(hit) < self->m_items.size()) {
+                const BarItemId id = self->m_items[hit].id;
+                if (id == BarItemId::Volume || id == BarItemId::Display) {
+                    const int steps = static_cast<short>(HIWORD(mouse->mouseData)) > 0 ? 1 : -1;
+                    PostMessageW(self->m_hwnd, kMsgWheelAdjust, static_cast<WPARAM>(id),
+                                 static_cast<LPARAM>(steps));
+                    return 1;
+                }
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+void MenuBarWindow::AdjustFromWheel(BarItemId item, int steps) {
+    if (item == BarItemId::Volume) {
+        float level = m_volumeLevel;
+        bool muted = m_volumeMuted;
+        if (!SystemAudio::GetVolume(level, muted)) return;
+        const float target = mathx::Clamp(level + m_volumeStep * static_cast<float>(steps), 0.0f, 1.0f);
+        if (!SystemAudio::SetVolume(target)) return;
+        m_volumeLevel = target;
+        m_volumeMuted = false;
+        ShowLevelHud(item, static_cast<int>(std::lround(target * 100.0f)));
+    } else if (item == BarItemId::Display) {
+        float brightness = 0.8f;
+        if (!SystemControl::QueryHardwareBrightness(m_monitor, brightness)) return;
+        const float target = mathx::Clamp(brightness + 0.04f * static_cast<float>(steps), 0.0f, 1.0f);
+        if (!SystemControl::SetHardwareBrightness(m_monitor, target)) return;
+        ShowLevelHud(item, static_cast<int>(std::lround(target * 100.0f)));
+    }
+}
+
+void MenuBarWindow::ShowLevelHud(BarItemId item, int percent) {
+    if (!m_host || !m_gfx) return;
+    float centerX = -1.0f;
+    for (const auto& it : m_items) {
+        if (it.id == item) {
+            centerX = m_barLeftPx + (it.xDip + it.wDip * 0.5f) * m_dpiScale;
+            break;
+        }
+    }
+    if (centerX < 0.0f) return;
+    m_levelHud.Show(m_theme, m_dpiScale, static_cast<int>(std::lround(centerX)),
+                    m_monTopPx + m_heightPx, item == BarItemId::Display, percent);
+}
+
+void MenuBarWindow::SetOccludedHide(bool occluded) {
+    if (m_occludedHidden == occluded) return;
+    m_occludedHidden = occluded;
+    ApplyVisibility();
+}
+
+void MenuBarWindow::SetAutoHide(bool autoHide) {
+    m_autoHide = autoHide;
+    if (!m_hwnd) return;
+    if (m_autoHide && m_enabled) {
+        SetTimer(m_hwnd, kTimerAutoHide, 120, nullptr);
+    } else {
+        KillTimer(m_hwnd, kTimerAutoHide);
+        m_autoHidden = false;
+        ApplyVisibility();
+    }
+}
+
 void MenuBarWindow::ApplyTheme(const Theme& theme) {
     m_theme = theme;
     if (!m_enabled || !m_hwnd) return;
-    m_glass.ApplyTheme(theme, theme.dark ? 0.28f : 0.36f);
+    m_glass.ConfigureFullWindow(m_widthPx, m_heightPx, m_dpiScale, m_theme, m_theme.blurSigma,
+                                m_theme.tint.a / 255.0f, m_theme.cornerRadius);
     Redraw();
 }
 
 void MenuBarWindow::SetActiveAppName(const std::wstring& appName) {
-    const std::wstring next = appName.empty() ? L"访达" : appName;
+    const std::wstring next = appName.empty() ? L"此电脑" : appName;
     if (next == m_activeAppName) return;
     m_activeAppName = next;
     if (m_enabled) {
@@ -292,7 +445,7 @@ void MenuBarWindow::RebuildLayout() {
     rx -= 2.0f;
 
     if (m_battery.hasBattery) {
-        const float batW = 36.0f;
+        const float batW = 46.0f;
         rx -= batW;
         m_items.push_back({BarItemId::Battery, -1, rx, batW, std::to_wstring(m_battery.percent)});
         rx -= 2.0f;
@@ -329,11 +482,12 @@ void MenuBarWindow::RebuildLayout() {
         else unpinnedIdx.push_back(static_cast<int>(i));
     }
 
+    const float bgSlot = mathx::Clamp(m_trayIconSize + 6.0f, 18.0f, 34.0f);
     const float leftStopX = x + 16.0f;
     for (int idx : pinnedIdx) {
-        if (rx - 25.0f < leftStopX + 34.0f) break;
-        rx -= 24.0f;
-        m_items.push_back({BarItemId::BgApp, idx, rx, 24.0f, m_bgApps[idx].name});
+        if (rx - bgSlot < leftStopX + 34.0f) break;
+        rx -= bgSlot;
+        m_items.push_back({BarItemId::BgApp, idx, rx, bgSlot, m_bgApps[idx].name});
         rx -= 1.5f;
     }
 
@@ -351,12 +505,12 @@ void MenuBarWindow::RebuildLayout() {
             m_hiddenBgCount = unpinnedIdx.size();
         } else {
             for (int idx : unpinnedIdx) {
-                if (rx - 24.0f < leftStopX) {
+                if (rx - bgSlot < leftStopX) {
                     ++m_hiddenBgCount;
                     continue;
                 }
-                rx -= 24.0f;
-                m_items.push_back({BarItemId::BgApp, idx, rx, 24.0f, m_bgApps[idx].name});
+                rx -= bgSlot;
+                m_items.push_back({BarItemId::BgApp, idx, rx, bgSlot, m_bgApps[idx].name});
                 rx -= 1.5f;
             }
         }
@@ -372,8 +526,7 @@ void MenuBarWindow::Redraw() {
     m_glass.DrawForeground([&](ID2D1DeviceContext* ctx) {
         ctx->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
-        winrt::com_ptr<ID2D1SolidColorBrush> textB, dimB, hoverB, sepB, accentB, greenB, redB, ringB,
-            batNumDarkB, batNumLightB;
+        winrt::com_ptr<ID2D1SolidColorBrush> textB, dimB, hoverB, sepB, accentB, greenB, redB, ringB;
         ctx->CreateSolidColorBrush(
             m_theme.dark ? D2D1::ColorF(0.97f, 0.98f, 1.0f, 0.96f)
                          : D2D1::ColorF(0.08f, 0.08f, 0.10f, 0.94f),
@@ -384,12 +537,10 @@ void MenuBarWindow::Redraw() {
             m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.17f) : D2D1::ColorF(0, 0, 0, 0.09f), hoverB.put());
         ctx->CreateSolidColorBrush(
             m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.14f) : D2D1::ColorF(0, 0, 0, 0.10f), sepB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(10 / 255.0f, 132 / 255.0f, 1.0f, 0.95f), accentB.put());
+        ctx->CreateSolidColorBrush(D2D1::ColorF(0 / 255.0f, 120 / 255.0f, 215 / 255.0f, 0.98f), accentB.put());
         ctx->CreateSolidColorBrush(D2D1::ColorF(48 / 255.0f, 209 / 255.0f, 88 / 255.0f, 0.96f), greenB.put());
         ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 69 / 255.0f, 58 / 255.0f, 0.96f), redB.put());
         ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.45f), ringB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0.06f, 0.08f, 0.10f, 0.98f), batNumDarkB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f), batNumLightB.put());
 
         ctx->DrawLine(D2D1::Point2F(0.0f, hPx - line * 0.5f), D2D1::Point2F(wPx, hPx - line * 0.5f),
                       sepB.get(), line);
@@ -397,6 +548,15 @@ void MenuBarWindow::Redraw() {
         const auto bmpProps = D2D1::BitmapProperties1(
             D2D1_BITMAP_OPTIONS_NONE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        auto drawIconGlyph = [&](wchar_t glyph, ID2D1Brush* brush, float centerX, float centerY,
+                                 float sizeDip) {
+            if (!m_iconFmt) return;
+            const float half = sizeDip * 0.5f * s;
+            const wchar_t text[2] = {glyph, L'\0'};
+            ctx->DrawTextW(text, 1, m_iconFmt.get(),
+                           D2D1::RectF(centerX - half, centerY - half, centerX + half, centerY + half),
+                           brush);
+        };
 
         for (size_t i = 0; i < m_items.size(); ++i) {
             const auto& it = m_items[i];
@@ -479,11 +639,26 @@ void MenuBarWindow::Redraw() {
                                     ico.bgra.data(), static_cast<UINT32>(ico.width) * 4, bmpProps,
                                     bmp.put())) &&
                                 bmp) {
-                                const float sz = 16.5f * s;
+                                const float sz = m_trayIconSize * s;
                                 const D2D1_RECT_F dst =
                                     D2D1::RectF(cx - sz * 0.5f, cy - sz * 0.5f, cx + sz * 0.5f, cy + sz * 0.5f);
-                                ctx->DrawBitmap(bmp.get(), &dst, 1.0f,
-                                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                                const float radius = mathx::Clamp(m_trayIconCorner, 0.0f, 10.0f) * s;
+                                if (radius > 0.01f) {
+                                    winrt::com_ptr<ID2D1Factory> icoFactory;
+                                    ctx->GetFactory(icoFactory.put());
+                                    winrt::com_ptr<ID2D1RoundedRectangleGeometry> icoGeo;
+                                    if (icoFactory && SUCCEEDED(icoFactory->CreateRoundedRectangleGeometry(
+                                            D2D1::RoundedRect(dst, radius, radius), icoGeo.put()))) {
+                                        ctx->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), icoGeo.get()),
+                                                       nullptr);
+                                        ctx->DrawBitmap(bmp.get(), &dst, 1.0f,
+                                                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                                        ctx->PopLayer();
+                                    }
+                                } else {
+                                    ctx->DrawBitmap(bmp.get(), &dst, 1.0f,
+                                                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                                }
                             }
                         }
                     }
@@ -526,86 +701,79 @@ void MenuBarWindow::Redraw() {
                     break;
 
                 case BarItemId::TrayQuick: {
-                    const float sq = 4.0f * s;
-                    const float g = 1.6f * s;
-                    const float bx = cx - sq - g * 0.5f;
-                    const float by = cy - sq - g * 0.5f;
-                    for (int r = 0; r < 2; ++r) {
-                        for (int c = 0; c < 2; ++c) {
-                            const float rx = bx + c * (sq + g);
-                            const float ry = by + r * (sq + g);
-                            ctx->FillRoundedRectangle(
-                                D2D1::RoundedRect(D2D1::RectF(rx, ry, rx + sq, ry + sq), 1.2f * s, 1.2f * s),
-                                textB.get());
+                    // Windows 11 自绘托盘状态指示器：自定义图标或 ^ 上箭头 + 隐藏数角标
+                    const bool hasHidden = m_trayCollapsed && m_hiddenBgCount > 0;
+                    if (!m_trayCustomIcon.Empty()) {
+                        winrt::com_ptr<ID2D1Bitmap1> bmp;
+                        const auto& ico = m_trayCustomIcon;
+                        if (SUCCEEDED(ctx->CreateBitmap(D2D1::SizeU(ico.width, ico.height), ico.bgra.data(),
+                                                       static_cast<UINT32>(ico.width) * 4, bmpProps, bmp.put())) && bmp) {
+                            const float sz = 16.0f * s * m_trayCustomScale;
+                            const D2D1_RECT_F dst = D2D1::RectF(cx - sz * 0.5f, cy - sz * 0.5f, cx + sz * 0.5f, cy + sz * 0.5f);
+                            if (m_trayCustomCorner > 0.01f) {
+                                winrt::com_ptr<ID2D1Factory> icoFactory;
+                                ctx->GetFactory(icoFactory.put());
+                                winrt::com_ptr<ID2D1RoundedRectangleGeometry> icoGeo;
+                                if (icoFactory && SUCCEEDED(icoFactory->CreateRoundedRectangleGeometry(
+                                        D2D1::RoundedRect(dst, m_trayCustomCorner * s, m_trayCustomCorner * s), icoGeo.put()))) {
+                                    ctx->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), icoGeo.get()), nullptr);
+                                    ctx->DrawBitmap(bmp.get(), &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                                    ctx->PopLayer();
+                                }
+                            } else {
+                                ctx->DrawBitmap(bmp.get(), &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                            }
                         }
+                    } else {
+                        drawIconGlyph(0xE71D, hasHidden ? accentB.get() : textB.get(), cx, cy, 17.0f * s);
                     }
                     break;
                 }
 
                 case BarItemId::Wifi:
-                    MacIcons::DrawWifi(ctx, cx, cy, 15.0f * s, textB.get(), dimB.get(),
-                                       m_wifiConnected ? 3 : 0, !m_wifiConnected);
+                    drawIconGlyph(0xE701, m_wifiConnected ? textB.get() : dimB.get(), cx, cy, 17.0f * s);
                     break;
 
                 case BarItemId::Bluetooth:
-                    MacIcons::DrawBluetooth(ctx, cx, cy, 14.5f * s, textB.get(), false);
+                    drawIconGlyph(0xE702, textB.get(), cx, cy, 17.0f * s);
                     break;
 
                 case BarItemId::Display:
-                    MacIcons::DrawSun(ctx, cx, cy, 14.5f * s, textB.get());
+                    drawIconGlyph(0xE7F4, textB.get(), cx, cy, 17.0f * s);
                     break;
 
-                case BarItemId::Volume:
-                    MacIcons::DrawSpeaker(ctx, cx, cy, 15.0f * s, textB.get(), dimB.get(), m_volumeLevel,
-                                          m_volumeMuted);
+                case BarItemId::Volume: {
+                    const int level = static_cast<int>(std::lround(m_volumeLevel * 100.0f));
+                    const wchar_t glyph = m_volumeMuted || level <= 0
+                                              ? 0xE74F
+                                              : (level <= 33 ? 0xE993 : (level <= 66 ? 0xE994 : 0xE995));
+                    drawIconGlyph(glyph, m_volumeMuted ? dimB.get() : textB.get(), cx, cy, 17.0f * s);
                     break;
+                }
 
                 case BarItemId::Battery: {
-                    // macOS Sequoia 内嵌百分比电池图标：剩余电量直接清晰居中显示在电池仓内部！
-                    const float bw = 25.5f * s;
-                    const float bh = 12.6f * s;
-                    const float bx = cx - bw * 0.5f - 1.0f * s;
-                    const float by = cy - bh * 0.5f;
-                    ctx->DrawRoundedRectangle(
-                        D2D1::RoundedRect(D2D1::RectF(bx, by, bx + bw, by + bh), 3.4f * s, 3.4f * s),
-                        dimB.get(), 1.15f * s);
-                    // 电池正极凸起帽
-                    ctx->FillRoundedRectangle(
-                        D2D1::RoundedRect(D2D1::RectF(bx + bw + 1.0f * s, cy - 2.4f * s, bx + bw + 2.6f * s,
-                                                      cy + 2.4f * s),
-                                          1.0f * s, 1.0f * s),
-                        dimB.get());
-
-                    const float fillMaxW = bw - 3.0f * s;
-                    const float fillW = std::max(2.0f * s, fillMaxW * (m_battery.percent / 100.0f));
-                    ID2D1SolidColorBrush* barColor =
-                        m_battery.charging ? greenB.get()
-                                           : (m_battery.percent <= 20 ? redB.get() : textB.get());
-                    ctx->FillRoundedRectangle(
-                        D2D1::RoundedRect(D2D1::RectF(bx + 1.5f * s, by + 1.5f * s, bx + 1.5f * s + fillW,
-                                                      by + bh - 1.5f * s),
-                                          2.2f * s, 2.2f * s),
-                        barColor);
-
+                    const int level = std::clamp(m_battery.percent / 10, 0, 10);
+                    const wchar_t batteryGlyph =
+                        static_cast<wchar_t>((m_battery.charging ? 0xE85B : 0xE850) + level);
+                    ID2D1Brush* batteryBrush =
+                        m_battery.charging ? greenB.get() : (m_battery.percent <= 20 ? redB.get() : textB.get());
+                    drawIconGlyph(batteryGlyph, batteryBrush, cx - 9.0f * s, cy, 18.0f * s);
                     if (m_batInsideFmt) {
-                        // 高对比内嵌数字：高电量白底上用深色字，低电量或绿色充电底用高对比深字
-                        ID2D1SolidColorBrush* numB =
-                            (m_battery.percent >= 48 || m_battery.charging)
-                                ? (m_theme.dark ? batNumDarkB.get() : batNumLightB.get())
-                                : textB.get();
                         ctx->DrawTextW(it.text.c_str(), static_cast<UINT32>(it.text.size()),
-                                       m_batInsideFmt.get(), D2D1::RectF(bx, by - 0.5f * s, bx + bw, by + bh),
-                                       numB);
+                                       m_batInsideFmt.get(),
+                                       D2D1::RectF(cx + 1.0f * s, cy - 8.0f * s, cx + 23.0f * s,
+                                                   cy + 8.0f * s),
+                                       batteryBrush);
                     }
                     break;
                 }
 
                 case BarItemId::Search:
-                    MacIcons::DrawSearch(ctx, cx, cy, 14.5f * s, textB.get());
+                    drawIconGlyph(0xE721, textB.get(), cx, cy, 16.0f * s);
                     break;
 
                 case BarItemId::ControlCenter:
-                    MacIcons::DrawControlCenter(ctx, cx, cy, 16.5f * s, textB.get(), dimB.get());
+                    drawIconGlyph(0xE713, textB.get(), cx, cy, 17.0f * s);
                     break;
 
                 default:
@@ -628,7 +796,7 @@ void MenuBarWindow::ShowLogoMenu(int screenX, int screenY) {
     if (!m_contextMenu) return;
     const bool tbHidden = m_callbacks.isNativeTaskbarHidden && m_callbacks.isNativeTaskbarHidden();
     const bool deskIcons = SystemControl::AreDesktopIconsVisible();
-    const std::wstring acctTitle = L"关于 MacDock v3.2 (" + m_userProfile.displayName + L")";
+    const std::wstring acctTitle = L"关于 WIN DOCK (" + m_userProfile.displayName + L")";
     std::vector<ContextMenuItem> menu = {
         {1, acctTitle, true, false, false, false},
         {2, L"偏好设置…", true, false, false, false},
@@ -645,20 +813,20 @@ void MenuBarWindow::ShowLogoMenu(int screenX, int screenY) {
         {11, L"重新启动…", true, false, true, false},
         {12, L"关机…", true, false, true, false},
         ContextMenuItem::Separator(),
-        {8, L"退出 MacDock", true, false, true, false},
+        {8, L"退出 WIN DOCK", true, false, true, false},
     };
     m_contextMenu->Show(screenX, screenY, menu, m_theme, m_dpiScale, [this](int id) {
         switch (id) {
             case 1:
                 MessageBoxW(m_hwnd,
-                            L"MacDock v3.1 — 原生 C++20 / DirectComposition macOS 桌面体验套件\n"
-                            L"开发者与署名：爱运动的Cc\n\n"
-                            L"旗舰特性：\n"
-                            L"• 双形态灵动岛（胶囊 / 刘海屏 + 通知独占接管）与液态玻璃控制中心\n"
-                            L"• 真实 3D 透视台前调度 + Genie「咻」一下神奇最小化吸入动画\n"
-                            L"• 顶部菜单栏白色单色后台应用图标 + 电池内嵌百分比与预计充满时间\n"
-                            L"• Spotlight 聚焦搜索 (Alt+Q) + 零卡顿启动台 + 8 款可交互桌面小组件",
-                            L"关于 MacDock v3.1", MB_OK | MB_ICONINFORMATION);
+                            L"WIN DOCK — Windows 11 风格的原生桌面增强套件\n\n"
+                            L"• 居中程序坞：固定应用、运行窗口、实时预览与一键最小化\n"
+                            L"• 顶部状态栏：托盘、电池、控制中心与原生右键菜单\n"
+                            L"• 统一外观：颜色、透明度、磨砂、Mica / Acrylic / 纯色三处同步\n"
+                            L"• 灵动岛、启动器、台前调度、桌面小组件与通知中心\n"
+                            L"• 原生 C++20 / Direct3D 11 / Direct2D / Composition，无 Electron\n\n"
+                            L"版本 3.2 · 开发者：MicroDotaLuna",
+                            L"关于 WIN DOCK", MB_OK | MB_ICONINFORMATION);
                 break;
             case 2:
                 if (m_callbacks.onOpenPreferences) m_callbacks.onOpenPreferences();
@@ -715,7 +883,7 @@ void MenuBarWindow::ShowAppMenu(int screenX, int screenY) {
         {1, L"最小化当前窗口", hasFg, false, false, false},
         {2, L"关闭当前窗口", hasFg, false, true, false},
         ContextMenuItem::Separator(),
-        {3, L"MacDock 偏好设置…", true, false, false, false},
+        {3, L"WIN DOCK 设置…", true, false, false, false},
     };
     m_contextMenu->Show(screenX, screenY, menu, m_theme, m_dpiScale, [this, fg](int id) {
         if (id == 1 && fg) Launcher::MinimizeWindow(fg);
@@ -729,7 +897,6 @@ void MenuBarWindow::ShowWindowMenu(int screenX, int screenY) {
     HWND fg = m_callbacks.getForegroundWindow ? m_callbacks.getForegroundWindow() : nullptr;
     const bool hasFg = (fg && IsWindow(fg));
     const bool stageOn = m_callbacks.isStageManagerEnabled && m_callbacks.isStageManagerEnabled();
-    const bool tlOn = m_callbacks.isWindowTrafficLightsEnabled && m_callbacks.isWindowTrafficLightsEnabled();
     std::vector<ContextMenuItem> menu = {
         {1, L"窗口居中", hasFg, false, false, false},
         {2, L"贴靠左半屏", hasFg, false, false, false},
@@ -737,7 +904,6 @@ void MenuBarWindow::ShowWindowMenu(int screenX, int screenY) {
         {4, L"最大化", hasFg, false, false, false},
         {5, L"最小化", hasFg, false, false, false},
         ContextMenuItem::Separator(),
-        {8, L"全局窗口左上角红黄绿按钮（隐藏右侧原生按钮）", true, tlOn, false, false},
         {6, L"台前调度 (Stage Manager)", true, stageOn, false, false},
         {7, L"调度中心 (Mission Control)", true, false, false, false},
     };
@@ -749,7 +915,6 @@ void MenuBarWindow::ShowWindowMenu(int screenX, int screenY) {
         else if (id == 5 && fg) Launcher::MinimizeWindow(fg);
         else if (id == 6 && m_callbacks.onToggleStageManager) m_callbacks.onToggleStageManager();
         else if (id == 7 && m_callbacks.onToggleMissionControl) m_callbacks.onToggleMissionControl();
-        else if (id == 8 && m_callbacks.onToggleWindowTrafficLights) m_callbacks.onToggleWindowTrafficLights();
     });
 }
 
@@ -762,8 +927,8 @@ void MenuBarWindow::ShowGoMenu(int screenX, int screenY) {
         {2, L"桌面", true, false, false, false},
         {3, L"文档", true, false, false, false},
         {4, L"下载", true, false, false, false},
-        {5, L"访达 (此电脑)", true, false, false, false},
-        {6, L"废纸篓 (回收站)", true, false, false, false},
+        {5, L"此电脑", true, false, false, false},
+        {6, L"回收站", true, false, false, false},
     };
     m_contextMenu->Show(screenX, screenY, menu, m_theme, m_dpiScale, [this](int id) {
         switch (id) {
@@ -813,30 +978,41 @@ void MenuBarWindow::HandleItemClick(const BarHitItem& item, bool rightClick) {
         case BarItemId::BgApp:
             if (item.bgIndex >= 0 && static_cast<size_t>(item.bgIndex) < m_bgApps.size()) {
                 const auto bgCopy = m_bgApps[item.bgIndex];
-                if (rightClick && m_contextMenu) {
+                if (rightClick) {
+                    // 优先弹出应用自己的真实托盘右键菜单；托盘不可见时回退到内置菜单
+                    if (TrayBridge::ShowRealTrayContextMenu(bgCopy)) break;
                     const bool pinned = IsTrayAppPinned(bgCopy.pinKey);
-                    std::vector<ContextMenuItem> menu = {
-                        {4, pinned ? L"取消固定到菜单栏（收缩时隐藏）" : L"固定到顶部菜单栏（收缩时常驻）", true,
-                         pinned, false, false},
-                        ContextMenuItem::Separator(),
-                        {1, L"打开 / 切换到「" + bgCopy.name + L"」", true, false, false, false},
-                        {2, L"打开文件所在位置", true, false, false, false},
-                        ContextMenuItem::Separator(),
-                        {3, L"退出「" + bgCopy.name + L"」", bgCopy.pid != 0, false, true, false},
-                    };
-                    m_contextMenu->Show(anchorX, anchorY, menu, m_theme, m_dpiScale, [this, bgCopy](int id) {
-                        if (id == 4) {
-                            if (m_callbacks.onTogglePinTrayApp) m_callbacks.onTogglePinTrayApp(bgCopy.pinKey);
-                        } else if (id == 1) {
-                            TrayBridge::ActivateOrLaunchBackgroundApp(bgCopy);
-                        } else if (id == 2) {
-                            Launcher::OpenFileLocation(bgCopy.exePath);
-                        } else if (id == 3 && bgCopy.pid != 0) {
-                            Launcher::ForceQuitProcesses({bgCopy.pid});
-                            m_bgRefreshCounter = 3;
-                            RefreshStatus();
-                        }
-                    });
+                    HMENU menu = CreatePopupMenu();
+                    if (!menu) return;
+                    const std::wstring pinLabel =
+                        pinned ? L"取消固定到菜单栏（收缩时隐藏）" : L"固定到顶部菜单栏（收缩时常驻）";
+                    const std::wstring openLabel = L"打开 / 切换到「" + bgCopy.name + L"」";
+                    const std::wstring exitLabel = L"退出「" + bgCopy.name + L"」";
+                    AppendMenuW(menu, MF_STRING | (pinned ? MF_CHECKED : 0), 4, pinLabel.c_str());
+                    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(menu, MF_STRING, 1, openLabel.c_str());
+                    AppendMenuW(menu, MF_STRING, 2, L"打开文件所在位置");
+                    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(menu, MF_STRING | (bgCopy.pid != 0 ? MF_ENABLED : MF_GRAYED), 3,
+                                exitLabel.c_str());
+                    POINT pt{};
+                    GetCursorPos(&pt);
+                    SetForegroundWindow(m_hwnd);
+                    const UINT cmd = TrackPopupMenuEx(
+                        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, m_hwnd, nullptr);
+                    DestroyMenu(menu);
+                    PostMessageW(m_hwnd, WM_NULL, 0, 0);
+                    if (cmd == 4) {
+                        if (m_callbacks.onTogglePinTrayApp) m_callbacks.onTogglePinTrayApp(bgCopy.pinKey);
+                    } else if (cmd == 1) {
+                        TrayBridge::ActivateOrLaunchBackgroundApp(bgCopy);
+                    } else if (cmd == 2) {
+                        Launcher::OpenFileLocation(bgCopy.exePath);
+                    } else if (cmd == 3 && bgCopy.pid != 0) {
+                        Launcher::ForceQuitProcesses({bgCopy.pid});
+                        m_bgRefreshCounter = 3;
+                        RefreshStatus();
+                    }
                 } else {
                     TrayBridge::ActivateOrLaunchBackgroundApp(bgCopy);
                 }
@@ -856,17 +1032,23 @@ void MenuBarWindow::HandleItemClick(const BarHitItem& item, bool rightClick) {
             }
             break;
         case BarItemId::Wifi:
-            if (m_callbacks.onOpenControlPanel) {
+            if (rightClick) {
+                Launcher::Launch(L"ms-settings:network-wifi");
+            } else if (m_callbacks.onOpenControlPanel) {
                 m_callbacks.onOpenControlPanel(ControlPanelMode::Wifi, anchorX);
             }
             break;
         case BarItemId::Bluetooth:
-            if (m_callbacks.onOpenControlPanel) {
+            if (rightClick) {
+                Launcher::Launch(L"ms-settings:bluetooth");
+            } else if (m_callbacks.onOpenControlPanel) {
                 m_callbacks.onOpenControlPanel(ControlPanelMode::Bluetooth, anchorX);
             }
             break;
         case BarItemId::Display:
-            if (m_callbacks.onOpenControlPanel) {
+            if (rightClick) {
+                Launcher::Launch(L"ms-settings:display");
+            } else if (m_callbacks.onOpenControlPanel) {
                 m_callbacks.onOpenControlPanel(ControlPanelMode::Display, anchorX);
             }
             break;
@@ -893,7 +1075,7 @@ void MenuBarWindow::HandleItemClick(const BarHitItem& item, bool rightClick) {
             }
             break;
         case BarItemId::Clock:
-            if (m_callbacks.onToggleNotificationCenter) m_callbacks.onToggleNotificationCenter();
+            if (m_callbacks.onToggleNotificationCenter) m_callbacks.onToggleNotificationCenter(m_barLeftPx + m_widthPx);
             break;
         default:
             break;
@@ -920,12 +1102,25 @@ LRESULT MenuBarWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         case WM_TIMER:
             if (wParam == kTimerClock) {
                 RefreshStatus();
+            } else if (wParam == kTimerAutoHide && m_autoHide && m_enabled) {
+                POINT pt{};
+                GetCursorPos(&pt);
+                const bool nearTop = pt.y >= m_monTopPx && pt.y <= m_monTopPx + m_heightPx + 6 &&
+                                     pt.x >= m_barLeftPx && pt.x <= m_barLeftPx + m_widthPx;
+                if (nearTop && m_autoHidden) {
+                    m_autoHidden = false;
+                    ApplyVisibility();
+                } else if (!nearTop && !m_autoHidden && m_hoverIndex < 0) {
+                    m_autoHidden = true;
+                    ApplyVisibility();
+                }
             }
             return 0;
 
         case WM_MOUSEMOVE: {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
             TrackMouseEvent(&tme);
+            if (!m_wheelHook) InstallWheelHook();
             const float dipX = static_cast<float>(GET_X_LPARAM(lParam)) / m_dpiScale;
             const int hit = HitTest(dipX);
             if (hit != m_hoverIndex) {
@@ -936,6 +1131,7 @@ LRESULT MenuBarWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
 
         case WM_MOUSELEAVE:
+            UninstallWheelHook();
             if (m_hoverIndex != -1) {
                 m_hoverIndex = -1;
                 Redraw();
@@ -958,21 +1154,17 @@ LRESULT MenuBarWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             ScreenToClient(hwnd, &pt);
             const int hit = HitTest(static_cast<float>(pt.x) / m_dpiScale);
             if (hit >= 0 && static_cast<size_t>(hit) < m_items.size()) {
-                const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-                if (m_items[hit].id == BarItemId::Volume) {
-                    SystemAudio::AdjustVolume(delta > 0 ? 0.05f : -0.05f);
-                    RefreshStatus();
-                } else if (m_items[hit].id == BarItemId::Display) {
-                    float bri = 0.8f;
-                    if (SystemControl::QueryHardwareBrightness(m_monitor, bri)) {
-                        SystemControl::SetHardwareBrightness(m_monitor, bri + (delta > 0 ? 0.05f : -0.05f));
-                    }
-                }
+                const int steps = GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? 1 : -1;
+                AdjustFromWheel(m_items[hit].id, steps);
             }
             return 0;
         }
 
         default:
+            if (msg == kMsgWheelAdjust) {
+                AdjustFromWheel(static_cast<BarItemId>(wParam), static_cast<int>(lParam));
+                return 0;
+            }
             if (msg == kTopAppBarCallbackMsg && wParam == ABN_POSCHANGED && m_appBarRegistered) {
                 RegisterTopAppBar();
                 return 0;

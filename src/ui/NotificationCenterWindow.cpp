@@ -114,16 +114,16 @@ void NotificationCenterWindow::RefreshNotifications() {
 }
 
 void NotificationCenterWindow::Toggle(const std::wstring& quickNote, HMONITOR monitor, float dpiScale,
-                                      const Theme& theme) {
+                                      const Theme& theme, int anchorRightPx) {
     if (m_visible) {
         Hide();
         return;
     }
-    Show(quickNote, monitor, dpiScale, theme);
+    Show(quickNote, monitor, dpiScale, theme, anchorRightPx);
 }
 
 void NotificationCenterWindow::Show(const std::wstring& quickNote, HMONITOR monitor, float dpiScale,
-                                    const Theme& theme) {
+                                    const Theme& theme, int anchorRightPx) {
     if (!m_hwnd) return;
     HideBanner();
 
@@ -163,8 +163,8 @@ void NotificationCenterWindow::Show(const std::wstring& quickNote, HMONITOR moni
     GetMonitorInfoW(mon, &mi);
 
     const int padPx = static_cast<int>(m_glass.ShadowPadPx());
-    const int left =
-        mi.rcMonitor.right - m_glass.WindowWidthPx() + padPx - static_cast<int>(10.0f * m_dpiScale);
+    const int anchorRight = anchorRightPx > 0 ? anchorRightPx : mi.rcMonitor.right;
+    const int left = anchorRight - m_glass.WindowWidthPx() + padPx - static_cast<int>(10.0f * m_dpiScale);
     const int top = mi.rcMonitor.top + static_cast<int>(34.0f * m_dpiScale) - padPx;
 
     Redraw();
@@ -191,7 +191,7 @@ void NotificationCenterWindow::SyncQuickNote(const std::wstring& quickNote) {
 }
 
 void NotificationCenterWindow::ShowBanner(const SystemNotificationItem& item, HMONITOR monitor, float dpiScale,
-                                          const Theme& theme) {
+                                          const Theme& theme, int anchorRightPx) {
     if (!m_bannerHwnd || m_visible) return;
     m_bannerItem = item;
     m_theme = theme;
@@ -213,8 +213,8 @@ void NotificationCenterWindow::ShowBanner(const SystemNotificationItem& item, HM
     GetMonitorInfoW(mon, &mi);
 
     const int padPx = static_cast<int>(m_bannerGlass.ShadowPadPx());
-    m_bannerTargetLeftPx =
-        mi.rcMonitor.right - m_bannerGlass.WindowWidthPx() + padPx - static_cast<int>(12.0f * m_dpiScale);
+    const int bannerAnchorRight = anchorRightPx > 0 ? anchorRightPx : mi.rcMonitor.right;
+    m_bannerTargetLeftPx = bannerAnchorRight - m_bannerGlass.WindowWidthPx() + padPx - static_cast<int>(12.0f * m_dpiScale);
     m_bannerTargetTopPx = mi.rcMonitor.top + static_cast<int>(34.0f * m_dpiScale) - padPx;
 
     m_bannerSlide.Snap(0.0f);
@@ -462,7 +462,7 @@ void NotificationCenterWindow::Redraw() {
                 }
                 if (m_smallFmt) {
                     const wchar_t* e2 =
-                        L"MacDock 会实时接管并展示 Windows 系统通知\n无需打开原生系统通知侧栏，新消息到达时右上角自动横幅提醒";
+                        L"WIN DOCK 会实时接管并展示 Windows 系统通知\n无需打开原生系统通知侧栏，新消息到达时右上角自动横幅提醒";
                     ctx->DrawTextW(e2, static_cast<UINT32>(wcslen(e2)), m_smallFmt.get(),
                                    D2D1::RectF(28.0f * s, 230.0f * s, (kPanelW - 28.0f) * s, 290.0f * s),
                                    subB.get());

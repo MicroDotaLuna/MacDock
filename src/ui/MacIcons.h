@@ -52,4 +52,12 @@ void DrawMediaNext(ID2D1DeviceContext* ctx, float cx, float cy, float sizePx, ID
 void DrawDeviceIcon(ID2D1DeviceContext* ctx, float cx, float cy, float sizePx, ID2D1Brush* brush,
                     int deviceKind);  // 0=Audio, 1=Input, 2=Phone, 3=Other
 
+
+// 需求3/4: 精致系统托盘入口图标（2x2 圆点阵）与电源中心图标
+void DrawTrayGrid(ID2D1DeviceContext* ctx, float cx, float cy, float sizePx, ID2D1Brush* brush);
+void DrawPower(ID2D1DeviceContext* ctx, float cx, float cy, float sizePx, ID2D1Brush* brush);
+
+// Win11 风格自绘托盘状态指示器：上箭头（显示隐藏图标）+ 可选状态点
+void DrawTrayIndicator(ID2D1DeviceContext* ctx, float cx, float cy, float sizePx, ID2D1Brush* brush,
+                       ID2D1Brush* accent, bool hasHidden, int statusLevel = 0);
 }  // namespace MacIcons

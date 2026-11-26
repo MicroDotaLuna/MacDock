@@ -12,10 +12,11 @@
 class CompositionHost;
 class GraphicsDevice;
 
-// macOS Spotlight 聚焦搜索（Alt+Q / 点击顶部菜单栏放大镜）：
-// • 600 DIP 液态毛玻璃居中命令栏，支持完整中文输入法 (IME)
-// • 内置四则运算实时计算器（如 128*45+360，回车一键复制结果）
-// • 支持全电脑应用模糊检索启动 + 常用桌面系统命令（隐藏桌面图标/台前调度/夜览/锁屏/清空回收站等）
+// Windows 11 Fluent 搜索：
+// • 中性 Acrylic 圆角卡片、细描边、清晰分组与 #0078D7 选中态
+// • 保留中文 IME、应用检索、键盘选择、系统命令与网页搜索
+// • 保留四则运算实时计算与 Enter 复制结果
+// • 应用图标优先使用 WhiteSur，未命中回退系统图标，主题切换时清理 GPU 缓存
 class SpotlightWindow {
 public:
     struct Callbacks {
@@ -48,6 +49,7 @@ private:
         std::wstring payload;
         int cmdId = 0;
         IconBitmap icon;
+        winrt::com_ptr<ID2D1Bitmap1> gpuBitmap;
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -58,6 +60,7 @@ private:
     void ReconfigureCardHeight();
     void Redraw();
     void ExecuteSelected(int index);
+    int HitTestResult(float dipX, float dipY) const;
 
     HWND m_hwnd = nullptr;
     CompositionHost* m_host = nullptr;
@@ -67,6 +70,7 @@ private:
 
     winrt::com_ptr<IDWriteTextFormat> m_inputFmt;
     winrt::com_ptr<IDWriteTextFormat> m_titleFmt;
+    winrt::com_ptr<IDWriteTextFormat> m_mathFmt;
     winrt::com_ptr<IDWriteTextFormat> m_subFmt;
     winrt::com_ptr<IDWriteTextFormat> m_badgeFmt;
 

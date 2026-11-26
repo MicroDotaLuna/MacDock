@@ -2,18 +2,21 @@
 
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "app/Theme.h"
 #include "render/GlassSurfaceWindow.h"
+#include "shell/IconExtractor.h"
 #include "shell/WindowTracker.h"
 #include "ui/MissionControlLayout.h"
 
 class CompositionHost;
 class GraphicsDevice;
 
-// 1:1 仿 macOS 调度中心（Mission Control）：
-// 全屏毛玻璃暗色蒙版 + 所有运行窗口实时 DWM 缩略图智能平铺 + 悬停高亮/红叉关闭 + 点击瞬切窗口。
+// Windows 11 Fluent 调度中心：
+// 全屏中性 Mica/Acrylic 蒙版、圆角窗口卡片、实时 DWM 缩略图与清晰标题层级。
+// 保留窗口激活/关闭、Esc 返回及台前调度开关。
 class MissionControlWindow {
 public:
     struct Callbacks {
@@ -37,6 +40,7 @@ private:
     struct TileEntry {
         TrackedWindow win;
         std::wstring appName;
+        IconBitmap appIcon;
         HTHUMBNAIL thumb = nullptr;
         MissionTileRect rect{};
         float closeCx = 0.0f;
@@ -54,6 +58,7 @@ private:
     GlassSurfaceWindow m_glass;
     Callbacks m_callbacks;
     winrt::com_ptr<IDWriteTextFormat> m_headerFmt;
+    winrt::com_ptr<IDWriteTextFormat> m_subtitleFmt;
     winrt::com_ptr<IDWriteTextFormat> m_titleFmt;
     winrt::com_ptr<IDWriteTextFormat> m_pillFmt;
 
@@ -64,6 +69,7 @@ private:
     bool m_visible = false;
 
     std::vector<TileEntry> m_tiles;
+    std::unordered_map<std::wstring, IconBitmap> m_iconCache;
     int m_hoverIndex = -1;
     bool m_hoverClose = false;
     bool m_hoverStagePill = false;

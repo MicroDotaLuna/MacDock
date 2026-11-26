@@ -1,7 +1,7 @@
 ; MacDock for Windows - Inno Setup 安装包脚本（需 Inno Setup 6+ 编译）
 #define MyAppName "MacDock"
 #define MyAppVersion "3.1.0"
-#define MyAppPublisher "爱运动的Cc"
+#define MyAppPublisher "MicroDotaLuna"
 #define MyAppExeName "MacDock.exe"
 
 [Setup]

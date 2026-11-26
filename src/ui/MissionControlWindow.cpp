@@ -4,14 +4,37 @@
 #include "render/CompositionHost.h"
 #include "render/GraphicsDevice.h"
 #include "ui/MissionControlWindow.h"
-
-#ifndef DWMWA_USE_HOSTBACKDROPBRUSH
-#define DWMWA_USE_HOSTBACKDROPBRUSH 17
-#endif
+#include "ui/WhiteSurIcons.h"
 
 namespace {
 constexpr wchar_t kMissionClass[] = L"MacDockMissionControl";
+const D2D1_COLOR_F kAccent = D2D1::ColorF(0.0f, 120.0f / 255.0f, 215.0f / 255.0f, 1.0f);
+
+float BackdropAlpha(const Theme& theme) {
+    if (!theme.transparency) return 0.96f;
+    return theme.dark ? 0.64f : 0.76f;
 }
+
+D2D1_COLOR_F CardStroke(const Theme& theme) {
+    return theme.dark ? D2D1::ColorF(1, 1, 1, 0.10f) : D2D1::ColorF(0, 0, 0, 0.075f);
+}
+
+void DrawAppIcon(ID2D1DeviceContext* ctx, const IconBitmap& icon, const D2D1_RECT_F& dst) {
+    if (icon.Empty() || dst.right <= dst.left || dst.bottom <= dst.top) return;
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    winrt::com_ptr<ID2D1Bitmap1> bitmap;
+    if (SUCCEEDED(ctx->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(icon.width),
+                                                static_cast<UINT32>(icon.height)),
+                                    icon.bgra.data(), static_cast<UINT32>(icon.width) * 4, props,
+                                    bitmap.put())) &&
+        bitmap) {
+        ctx->DrawBitmap(bitmap.get(), &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+    }
+}
+
+}  // namespace
 
 MissionControlWindow::~MissionControlWindow() {
     UnregisterThumbnails();
@@ -35,8 +58,6 @@ void MissionControlWindow::Initialize(HINSTANCE hInst, CompositionHost& host, Gr
                              this);
     if (!m_hwnd) return;
 
-    const BOOL enableBackdrop = TRUE;
-    DwmSetWindowAttribute(m_hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &enableBackdrop, sizeof(enableBackdrop));
     // targetTopmost=false 使 DwmRegisterThumbnail 实时窗口画面叠加在全屏毛玻璃层之上
     m_glass.Attach(m_hwnd, host, gfx, false);
 }
@@ -60,6 +81,7 @@ void MissionControlWindow::Toggle(const std::vector<TrackedApp>& apps, HMONITOR 
 
     UnregisterThumbnails();
     m_tiles.clear();
+    m_iconCache.clear();
     m_hoverIndex = -1;
     m_hoverClose = false;
     m_hoverStagePill = false;
@@ -76,32 +98,53 @@ void MissionControlWindow::Toggle(const std::vector<TrackedApp>& apps, HMONITOR 
     const int winH = std::max(240, static_cast<int>(mi.rcMonitor.bottom - mi.rcMonitor.top));
     m_widthDip = static_cast<float>(winW) / m_dpiScale;
     m_heightDip = static_cast<float>(winH) / m_dpiScale;
+    const int iconPx = std::clamp(static_cast<int>(std::lround(24.0f * m_dpiScale)), 32, 96);
 
     for (const auto& app : apps) {
+        auto iconIt = m_iconCache.find(app.key);
+        if (iconIt == m_iconCache.end()) {
+            IconBitmap icon;
+            if (!app.exePath.empty()) {
+                const std::wstring exeName = std::filesystem::path(app.exePath).filename().wstring();
+                icon = WhiteSurIcons::TryGet(exeName, iconPx);
+            }
+            if (icon.Empty() && app.PrimaryHwnd() && IsWindow(app.PrimaryHwnd())) {
+                icon = IconExtractor::ExtractForWindow(app.PrimaryHwnd(), app.exePath, app.aumid, iconPx);
+            }
+            iconIt = m_iconCache.emplace(app.key, std::move(icon)).first;
+        }
         for (const auto& w : app.windows) {
             if (!w.hwnd || !IsWindow(w.hwnd)) continue;
             TileEntry e;
             e.win = w;
             e.appName = app.displayName;
+            e.appIcon = iconIt->second;
             m_tiles.push_back(std::move(e));
             if (m_tiles.size() >= 18) break;
         }
         if (m_tiles.size() >= 18) break;
     }
 
-    const float padX = 56.0f;
-    const float padTop = 78.0f;
-    const float padBot = 92.0f;
+    const bool compact = m_widthDip < 620.0f;
+    const float padX = compact ? 16.0f : std::clamp(m_widthDip * 0.04f, 24.0f, 64.0f);
+    const float padTop = compact ? 116.0f : 82.0f;
+    const float padBot = compact ? 28.0f : 44.0f;
+    const float gap = compact ? 12.0f : 20.0f;
     const auto rects = MissionControlLayout::ComputeGrid(
         m_tiles.size(), padX, padTop, std::max(200.0f, m_widthDip - padX * 2.0f),
-        std::max(160.0f, m_heightDip - padTop - padBot), 22.0f);
+        std::max(160.0f, m_heightDip - padTop - padBot), gap);
 
-    m_stagePillRect = {m_widthDip - 178.0f, 36.0f, 134.0f, 30.0f};
+    if (compact) {
+        m_stagePillRect = {16.0f, 66.0f, 148.0f, 34.0f};
+    } else {
+        m_stagePillRect = {std::max(16.0f, m_widthDip - 184.0f), 24.0f, 152.0f, 34.0f};
+    }
 
-    m_glass.ConfigureFullWindow(winW, winH, m_dpiScale, m_theme, 26.0f, 0.56f);
-    m_headerFmt = m_glass.CreateTextFormat(15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, true);
-    m_titleFmt = m_glass.CreateTextFormat(12.0f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, true);
-    m_pillFmt = m_glass.CreateTextFormat(11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, true);
+    m_glass.ConfigureFullWindow(winW, winH, m_dpiScale, m_theme, 32.0f, BackdropAlpha(m_theme), 0.0f);
+    m_headerFmt = m_glass.CreateTextFormat(20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    m_subtitleFmt = m_glass.CreateTextFormat(11.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    m_titleFmt = m_glass.CreateTextFormat(11.5f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    m_pillFmt = m_glass.CreateTextFormat(11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, true);
 
     const float s = m_dpiScale;
     for (size_t i = 0; i < m_tiles.size() && i < rects.size(); ++i) {
@@ -162,35 +205,46 @@ void MissionControlWindow::Redraw() {
     m_glass.DrawForeground([&](ID2D1DeviceContext* ctx) {
         ctx->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
-        winrt::com_ptr<ID2D1SolidColorBrush> whiteB, dimB, cardBg, cardHover, accentB, redB, pillBg;
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.96f), whiteB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.65f), dimB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.10f), cardBg.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.20f), cardHover.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(10 / 255.0f, 132 / 255.0f, 1.0f, 0.94f), accentB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 69 / 255.0f, 58 / 255.0f, 0.95f), redB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.16f), pillBg.put());
+        const float line = std::max(1.0f, std::round(s));
+        winrt::com_ptr<ID2D1SolidColorBrush> titleB, subB, cardBg, cardHover, cardStrokeB, accentB, closeBg,
+            pillBg;
+        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.96f), titleB.put());
+        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.65f), subB.put());
+        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, m_theme.dark ? 0.10f : 0.48f), cardBg.put());
+        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, m_theme.dark ? 0.16f : 0.66f), cardHover.put());
+        ctx->CreateSolidColorBrush(CardStroke(m_theme), cardStrokeB.put());
+        ctx->CreateSolidColorBrush(kAccent, accentB.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.20f)
+                                                : D2D1::ColorF(0, 0, 0, 0.10f),
+                                   closeBg.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.16f)
+                                                : D2D1::ColorF(0, 0, 0, 0.06f),
+                                   pillBg.put());
 
-        // 顶部调度中心标题栏
+        // 顶部标题 + 次级说明，形成清晰的两级文字层级
         if (m_headerFmt) {
-            const std::wstring header =
-                L"调度中心 (Mission Control)  ·  " + std::to_wstring(m_tiles.size()) + L" 个窗口  ·  按 Esc 返回";
+            const std::wstring header = L"任务视图  ·  " + std::to_wstring(m_tiles.size()) + L" 个窗口";
             ctx->DrawTextW(header.c_str(), static_cast<UINT32>(header.size()), m_headerFmt.get(),
-                           D2D1::RectF(180.0f * s, 36.0f * s, (m_widthDip - 180.0f) * s, 66.0f * s),
-                           whiteB.get());
+                           D2D1::RectF(24.0f * s, 20.0f * s, (m_widthDip - 184.0f) * s, 50.0f * s),
+                           titleB.get());
+        }
+        if (m_subtitleFmt) {
+            const wchar_t* sub = L"点击窗口切换应用  ·  点击 × 关闭  ·  Esc 返回";
+            ctx->DrawTextW(sub, static_cast<UINT32>(wcslen(sub)), m_subtitleFmt.get(),
+                           D2D1::RectF(24.0f * s, 50.0f * s, (m_widthDip - 184.0f) * s, 70.0f * s),
+                           subB.get());
         }
 
         // 右上角快捷台前调度胶囊
         const auto& pr = m_stagePillRect;
-        ctx->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(pr.x * s, pr.y * s, (pr.x + pr.w) * s, (pr.y + pr.h) * s),
-                              15.0f * s, 15.0f * s),
-            stageOn ? accentB.get() : (m_hoverStagePill ? cardHover.get() : pillBg.get()));
+        const D2D1_RECT_F pillRc = D2D1::RectF(pr.x * s, pr.y * s, (pr.x + pr.w) * s, (pr.y + pr.h) * s);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(pillRc, 10.0f * s, 10.0f * s),
+                                  stageOn ? accentB.get() : (m_hoverStagePill ? cardHover.get() : pillBg.get()));
+        ctx->DrawRoundedRectangle(D2D1::RoundedRect(pillRc, 10.0f * s, 10.0f * s), cardStrokeB.get(), line);
         if (m_pillFmt) {
             const wchar_t* label = stageOn ? L"台前调度：已开启" : L"开启台前调度";
-            ctx->DrawTextW(label, static_cast<UINT32>(wcslen(label)), m_pillFmt.get(),
-                           D2D1::RectF(pr.x * s, pr.y * s, (pr.x + pr.w) * s, (pr.y + pr.h) * s),
-                           whiteB.get());
+            ctx->DrawTextW(label, static_cast<UINT32>(wcslen(label)), m_pillFmt.get(), pillRc,
+                           titleB.get());
         }
 
         if (m_tiles.empty() && m_headerFmt) {
@@ -198,7 +252,7 @@ void MissionControlWindow::Redraw() {
             ctx->DrawTextW(emptyMsg, static_cast<UINT32>(wcslen(emptyMsg)), m_headerFmt.get(),
                            D2D1::RectF(0.0f, (m_heightDip * 0.45f) * s, m_widthDip * s,
                                        (m_heightDip * 0.55f) * s),
-                           dimB.get());
+                           subB.get());
             return;
         }
 
@@ -208,31 +262,31 @@ void MissionControlWindow::Redraw() {
             const D2D1_RECT_F rc =
                 D2D1::RectF(t.rect.x * s, t.rect.y * s, (t.rect.x + t.rect.w) * s, (t.rect.y + t.rect.h) * s);
             const float cr = 12.0f * s;
+            // 缩略图卡片：中性填充 + 1px 细描边，选中/前台窗口再叠加 1px 强调色。
             ctx->FillRoundedRectangle(D2D1::RoundedRect(rc, cr, cr), hov ? cardHover.get() : cardBg.get());
-            if (hov || t.win.foreground) {
-                ctx->DrawRoundedRectangle(D2D1::RoundedRect(rc, cr, cr), accentB.get(),
-                                          (hov ? 2.2f : 1.3f) * s);
-            }
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(rc, cr, cr),
+                                      (hov || t.win.foreground) ? accentB.get() : cardStrokeB.get(), line);
 
             if (m_titleFmt) {
                 const std::wstring title = t.win.title.empty() ? t.appName : t.win.title;
                 ctx->DrawTextW(title.c_str(), static_cast<UINT32>(title.size()), m_titleFmt.get(),
                                D2D1::RectF((t.rect.x + 12.0f) * s, (t.rect.y + 6.0f) * s,
                                            (t.rect.x + t.rect.w - 30.0f) * s, (t.rect.y + 28.0f) * s),
-                               whiteB.get());
+                               titleB.get());
             }
 
             if (hov) {
                 const float cx = t.closeCx * s;
                 const float cy = t.closeCy * s;
                 const float r = 8.5f * s;
-                ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r),
-                                 m_hoverClose ? redB.get() : dimB.get());
+                const D2D1_ELLIPSE closeEllipse = D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r);
+                ctx->FillEllipse(closeEllipse, m_hoverClose ? accentB.get() : closeBg.get());
+                ctx->DrawEllipse(closeEllipse, cardStrokeB.get(), line);
                 const float d = 3.2f * s;
-                ctx->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), whiteB.get(),
-                              1.6f * s);
-                ctx->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx - d, cy + d), whiteB.get(),
-                              1.6f * s);
+                ctx->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), titleB.get(),
+                              1.4f * s);
+                ctx->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx - d, cy + d), titleB.get(),
+                              1.4f * s);
             }
         }
     });

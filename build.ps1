@@ -53,7 +53,7 @@ if ((Test-Path $pchOut) -and ((Get-Item $pchSrc).LastWriteTimeUtc -gt (Get-Item 
 cmake -S $root -B $buildDir -G Ninja "-DCMAKE_BUILD_TYPE=$Config"
 if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
 
-cmake --build $buildDir
+cmake --build $buildDir --parallel 2
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 
 ctest --test-dir $buildDir --output-on-failure

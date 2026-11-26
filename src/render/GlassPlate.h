@@ -52,6 +52,8 @@ private:
     wuc::ContainerVisual m_plate{nullptr};
     wuc::CompositionRoundedRectangleGeometry m_clipGeometry{nullptr};
     wuc::SpriteVisual m_backdrop{nullptr};
+    wuc::SpriteVisual m_mask{nullptr};
+    wuc::CompositionColorBrush m_maskBrush{nullptr};
     wuc::SpriteVisual m_tint{nullptr};
     wuc::CompositionColorBrush m_tintBrush{nullptr};
     wuc::SpriteVisual m_noise{nullptr};

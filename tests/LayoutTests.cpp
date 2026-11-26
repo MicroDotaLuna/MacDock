@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "app/Config.h"
+#include "app/ThemeSchedule.h"
 #include "core/Spring.h"
 #include "dock/DockLayout.h"
 #include "shell/AppResolver.h"
@@ -16,6 +17,7 @@
 #include "stage/StageLogic.h"
 #include "ui/MacAppIcons.h"
 #include "ui/MissionControlLayout.h"
+#include "ui/WhiteSurIcons.h"
 
 namespace {
 
@@ -256,6 +258,15 @@ void TestMacAppIconsAndV31Features() {
     }
     std::printf("Detected %zu live background tray apps.\n", bgApps.size());
 
+    // 测试 WhiteSur 图标主题内嵌资源：命中映射应返回有效位图，未命中返回空
+    CHECK(WhiteSurIcons::IsAvailable());
+    const IconBitmap wsChrome = WhiteSurIcons::TryGet(L"chrome.exe", 64);
+    CHECK(!wsChrome.Empty());
+    CHECK(wsChrome.width == 64 && wsChrome.height == 64);
+    const IconBitmap wsUpper = WhiteSurIcons::TryGet(L"C:\\Program Files\\MSEdge\\msedge.EXE", 64);
+    CHECK(!wsUpper.Empty());
+    CHECK(WhiteSurIcons::TryGet(L"unknown_app_xyz.exe", 64).Empty());
+
     // 测试 v3.2 右侧模块区间拖拽插槽计算
     {
         DockConfig cfg;
@@ -290,10 +301,31 @@ void TestMacAppIconsAndV31Features() {
     CHECK(defWidgets.size() == 8);
 }
 
+void TestThemeSchedule() {
+    // 浅色 07:00 / 深色 19:00：深色区间为 19:00–次日 07:00
+    CHECK(ThemeSchedule::IsDarkAt(6 * 60 + 59, 420, 1140));
+    CHECK(!ThemeSchedule::IsDarkAt(420, 420, 1140));
+    CHECK(!ThemeSchedule::IsDarkAt(18 * 60 + 59, 420, 1140));
+    CHECK(ThemeSchedule::IsDarkAt(1140, 420, 1140));
+    CHECK(ThemeSchedule::IsDarkAt(23 * 60 + 59, 420, 1140));
+    CHECK(ThemeSchedule::IsDarkAt(0, 420, 1140));
+
+    // 反例：深色 07:00 / 浅色 19:00（深色区间 07:00–19:00）
+    CHECK(!ThemeSchedule::IsDarkAt(6 * 60 + 59, 1140, 420));
+    CHECK(ThemeSchedule::IsDarkAt(420, 1140, 420));
+    CHECK(ThemeSchedule::IsDarkAt(18 * 60 + 59, 1140, 420));
+    CHECK(!ThemeSchedule::IsDarkAt(1140, 1140, 420));
+    CHECK(!ThemeSchedule::IsDarkAt(0, 1140, 420));
+
+    // 两个时间相同：不切换
+    CHECK(!ThemeSchedule::IsDarkAt(600, 600, 600));
+}
+
 }  // namespace
 
 int main() {
     const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    TestThemeSchedule();
     TestSpringRefreshIndependence();
     TestDockLayoutV31SlotsAndDrag();
     TestDockVerticalOrientations();

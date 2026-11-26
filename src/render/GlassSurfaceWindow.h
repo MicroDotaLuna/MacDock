@@ -17,7 +17,8 @@ public:
                        float tintAlphaOverride = -1.0f);
 
     void ConfigureFullWindow(int widthPx, int heightPx, float dpiScale, const Theme& theme,
-                             float blurSigmaDip = 28.0f, float darkAlpha = 0.50f);
+                              float blurSigmaDip = 28.0f, float darkAlpha = 0.50f,
+                              float cornerRadiusDip = 0.0f);
 
     void ApplyTheme(const Theme& theme, float tintAlphaOverride = -1.0f);
     // 窗口隐藏时释放离屏 GPU/D2D 表面与模糊效果，保持长驻零额外显存与极低内存。
@@ -57,6 +58,8 @@ private:
     wuc::ContainerVisual m_plate{nullptr};
     wuc::CompositionRoundedRectangleGeometry m_clipGeometry{nullptr};
     wuc::SpriteVisual m_backdrop{nullptr};
+    wuc::SpriteVisual m_mask{nullptr};
+    wuc::CompositionColorBrush m_maskBrush{nullptr};
     wuc::SpriteVisual m_tint{nullptr};
     wuc::CompositionColorBrush m_tintBrush{nullptr};
     wuc::SpriteVisual m_foreground{nullptr};

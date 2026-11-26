@@ -4,7 +4,7 @@
 #include "dock/DockPreviewWindow.h"
 #include "render/CompositionHost.h"
 #include "render/GraphicsDevice.h"
-#include "render/LiquidGlass.h"
+#include "ui/WhiteSurIcons.h"
 
 namespace {
 
@@ -16,6 +16,48 @@ constexpr float kCardW = 212.0f;
 constexpr float kCardH = 156.0f;
 constexpr float kHeaderH = 26.0f;
 constexpr float kCloseRadius = 6.5f;
+constexpr float kPanelRadius = 12.0f;
+constexpr float kPreviewRadius = 8.0f;
+constexpr float kStrokeWidth = 1.0f;
+constexpr float kBackdropBlur = 40.0f;
+
+const D2D1_COLOR_F kAccent = D2D1::ColorF(0.0f, 120.0f / 255.0f, 215.0f / 255.0f, 1.0f);
+
+std::wstring ExecutableNameForWindow(HWND hwnd) {
+    DWORD pid = 0;
+    if (!hwnd || !GetWindowThreadProcessId(hwnd, &pid) || !pid) return {};
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return {};
+    std::wstring path(32768, L'\0');
+    DWORD size = static_cast<DWORD>(path.size());
+    const BOOL ok = QueryFullProcessImageNameW(process, 0, path.data(), &size);
+    CloseHandle(process);
+    if (!ok || !size) return {};
+    path.resize(size);
+    return std::filesystem::path(path).filename().wstring();
+}
+
+winrt::com_ptr<ID2D1Bitmap1> UploadPremultipliedBitmap(ID2D1DeviceContext* ctx, const IconBitmap& src) {
+    winrt::com_ptr<ID2D1Bitmap1> bmp;
+    if (src.Empty()) return bmp;
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    if (FAILED(ctx->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(src.width),
+                                            static_cast<UINT32>(src.height)),
+                                 src.bgra.data(), static_cast<UINT32>(src.width) * 4, props, bmp.put()))) {
+        return {};
+    }
+    return bmp;
+}
+
+void DrawWindowGlyph(ID2D1DeviceContext* ctx, const D2D1_RECT_F& rect, ID2D1Brush* brush, float stroke) {
+    const float side = rect.bottom - rect.top;
+    const D2D1_ROUNDED_RECT shape = D2D1::RoundedRect(rect, side * 0.14f, side * 0.14f);
+    ctx->DrawRoundedRectangle(shape, brush, stroke);
+    ctx->DrawLine(D2D1::Point2F(rect.left, rect.top + side * 0.28f),
+                  D2D1::Point2F(rect.right, rect.top + side * 0.28f), brush, stroke);
+}
 
 }  // namespace
 
@@ -41,7 +83,7 @@ void DockPreviewWindow::Initialize(HINSTANCE hInst, CompositionHost& host, Graph
                              hInst, this);
     if (!m_hwnd) winrt::throw_last_error();
 
-    // targetTopmost = false：使 DwmRegisterThumbnail 活体缩略图直接叠加绘制在毛玻璃底板之上！
+    // targetTopmost = false：使 DwmRegisterThumbnail 实时缩略图直接叠加绘制在 Acrylic 底板之上。
     m_glass.Attach(m_hwnd, host, gfx, false);
 }
 
@@ -74,8 +116,8 @@ void DockPreviewWindow::Show(const std::wstring& appName, const std::vector<Trac
                          static_cast<float>(count > 1 ? count - 1 : 0) * kCardGap;
     const float panelH = kCardPad * 2.0f + kCardH;
 
-    m_glass.ConfigureCard(panelW, panelH, kShadowPad, 20.0f, m_dpiScale, m_theme, 30.0f,
-                          m_theme.dark ? 0.36f : 0.48f);
+    m_glass.ConfigureCard(panelW, panelH, kShadowPad, kPanelRadius, m_dpiScale, m_theme, kBackdropBlur,
+                          m_theme.transparency ? (m_theme.dark ? 0.56f : 0.62f) : 0.96f);
     m_titleFmt = m_glass.CreateTextFormat(11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
 
     const int winW = m_glass.WindowWidthPx();
@@ -110,6 +152,10 @@ void DockPreviewWindow::Show(const std::wstring& appName, const std::vector<Trac
         slot.hDip = kCardH;
         slot.closeCxDip = slot.xDip + slot.wDip - 12.0f;
         slot.closeCyDip = slot.yDip + kHeaderH * 0.5f;
+        std::wstring exeName = ExecutableNameForWindow(slot.win.hwnd);
+        if (exeName.empty()) exeName = m_appName + L".exe";
+        const int iconPx = std::max(16, static_cast<int>(std::lround(16.0f * m_dpiScale)));
+        slot.appIcon = WhiteSurIcons::TryGet(exeName, iconPx);
 
         if (IsWindow(slot.win.hwnd) && SUCCEEDED(DwmRegisterThumbnail(m_hwnd, slot.win.hwnd, &slot.thumb)) &&
             slot.thumb) {
@@ -160,7 +206,7 @@ void DockPreviewWindow::Redraw() {
     const float s = m_dpiScale;
     const float wPx = m_glass.CardWidthPx();
     const float hPx = m_glass.CardHeightPx();
-    const float rPx = std::round(20.0f * s);
+    const float rPx = std::round(kPanelRadius * s);
     const bool dark = m_theme.dark;
 
     m_glass.DrawForeground([&](ID2D1DeviceContext* ctx) {
@@ -172,49 +218,82 @@ void DockPreviewWindow::Redraw() {
             return br;
         };
 
-        auto outerBr = makeBrush(m_theme.outerBorder.ToD2D());
-        auto innerBr = makeBrush(m_theme.innerTop.ToD2D());
-        auto cardBgBr = makeBrush(dark ? D2D1::ColorF(1, 1, 1, 0.06f) : D2D1::ColorF(0, 0, 0, 0.04f));
-        auto cardHoverBr = makeBrush(dark ? D2D1::ColorF(1, 1, 1, 0.14f) : D2D1::ColorF(0, 0, 0, 0.09f));
-        auto accentBorder = makeBrush(D2D1::ColorF(10 / 255.0f, 132 / 255.0f, 1.0f, 0.85f));
+        auto panelBg = makeBrush(dark ? D2D1::ColorF(1, 1, 1, 0.025f)
+                                      : D2D1::ColorF(1, 1, 1, 0.18f));
+        auto panelBorder = makeBrush(dark ? D2D1::ColorF(1, 1, 1, 0.15f)
+                                          : D2D1::ColorF(0, 0, 0, 0.13f));
+        auto cardBg = makeBrush(dark ? D2D1::ColorF(1, 1, 1, 0.045f)
+                                     : D2D1::ColorF(1, 1, 1, 0.24f));
+        auto cardHover = makeBrush(D2D1::ColorF(kAccent.r, kAccent.g, kAccent.b,
+                                                dark ? 0.10f : 0.06f));
+        auto cardBorder = makeBrush(dark ? D2D1::ColorF(1, 1, 1, 0.11f)
+                                         : D2D1::ColorF(0, 0, 0, 0.10f));
+        auto accentBorder = makeBrush(kAccent);
+        auto separator = makeBrush(dark ? D2D1::ColorF(1, 1, 1, 0.08f)
+                                        : D2D1::ColorF(0, 0, 0, 0.07f));
         auto textBr = makeBrush(m_theme.tooltipText.ToD2D());
-        auto closeRed = makeBrush(D2D1::ColorF(1.0f, 95 / 255.0f, 87 / 255.0f, 1.0f));
-        auto closeMuted = makeBrush(dark ? D2D1::ColorF(1, 1, 1, 0.22f) : D2D1::ColorF(0, 0, 0, 0.16f));
+        auto closeMuted = makeBrush(dark ? D2D1::ColorF(1, 1, 1, 0.08f)
+                                         : D2D1::ColorF(0, 0, 0, 0.05f));
         auto whiteBr = makeBrush(D2D1::ColorF(1, 1, 1, 1));
 
-        LiquidGlass::DrawGlassShell(ctx, D2D1::RectF(0.0f, 0.0f, wPx, hPx), rPx, dark, s);
+        // 中性 Mica/Acrylic 预览底板，保留 DWM 缩略图区域的透明叠加。
+        const float inset = kStrokeWidth * s * 0.5f;
+        const D2D1_ROUNDED_RECT panel = D2D1::RoundedRect(
+            D2D1::RectF(inset, inset, wPx - inset, hPx - inset), rPx, rPx);
+        ctx->FillRoundedRectangle(panel, panelBg.get());
+        ctx->DrawRoundedRectangle(panel, panelBorder.get(), kStrokeWidth * s);
 
         for (size_t i = 0; i < m_cards.size(); ++i) {
-            const auto& c = m_cards[i];
+            auto& c = m_cards[i];
             const bool hovered = (static_cast<int>(i) == m_hoverCard);
-            const D2D1_ROUNDED_RECT cr = D2D1::RoundedRect(
-                D2D1::RectF(c.xDip * s, c.yDip * s, (c.xDip + c.wDip) * s, (c.yDip + c.hDip) * s),
-                9.0f * s, 9.0f * s);
-            ctx->FillRoundedRectangle(cr, hovered ? cardHoverBr.get() : cardBgBr.get());
-            if (hovered || c.win.foreground) {
-                ctx->DrawRoundedRectangle(cr, accentBorder.get(), 1.5f * s);
+            const D2D1_RECT_F cardRect = D2D1::RectF(
+                c.xDip * s, c.yDip * s, (c.xDip + c.wDip) * s, (c.yDip + c.hDip) * s);
+            const D2D1_ROUNDED_RECT cr = D2D1::RoundedRect(cardRect, kPreviewRadius * s, kPreviewRadius * s);
+            ctx->FillRoundedRectangle(cr, hovered ? cardHover.get() : cardBg.get());
+            ctx->DrawRoundedRectangle(cr, hovered ? accentBorder.get() : cardBorder.get(), kStrokeWidth * s);
+            if (c.win.foreground && !hovered) {
+                D2D1_COLOR_F foregroundAccent = kAccent;
+                foregroundAccent.a = 0.48f;
+                auto foregroundBr = makeBrush(foregroundAccent);
+                ctx->DrawRoundedRectangle(cr, foregroundBr.get(), kStrokeWidth * s);
+            }
+            ctx->DrawLine(D2D1::Point2F(cardRect.left, (c.yDip + kHeaderH) * s),
+                          D2D1::Point2F(cardRect.right, (c.yDip + kHeaderH) * s),
+                          separator.get(), kStrokeWidth * s);
+
+            const D2D1_RECT_F iconRect = D2D1::RectF((c.xDip + 8.0f) * s, (c.yDip + 6.0f) * s,
+                                                     (c.xDip + 22.0f) * s, (c.yDip + 20.0f) * s);
+            if (!c.appIconGpu && !c.appIcon.Empty()) {
+                c.appIconGpu = UploadPremultipliedBitmap(ctx, c.appIcon);
+            }
+            if (c.appIconGpu) {
+                ctx->DrawBitmap(c.appIconGpu.get(), iconRect, 1.0f,
+                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+            } else {
+                DrawWindowGlyph(ctx, iconRect, textBr.get(), kStrokeWidth * s);
             }
 
             if (m_titleFmt) {
                 const std::wstring& label = c.win.title.empty() ? m_appName : c.win.title;
                 ctx->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), m_titleFmt.get(),
-                               D2D1::RectF((c.xDip + 8.0f) * s, c.yDip * s, (c.xDip + c.wDip - 24.0f) * s,
-                                           (c.yDip + kHeaderH) * s),
+                               D2D1::RectF((c.xDip + 28.0f) * s, c.yDip * s,
+                                           (c.xDip + c.wDip - 26.0f) * s, (c.yDip + kHeaderH) * s),
                                textBr.get());
             }
 
-            // 右上角圆润关闭按钮
+            // 关闭按钮使用强调色悬停态，命中半径保持不变。
             const bool closeHot = hovered && m_hoverClose;
             const float cx = c.closeCxDip * s;
             const float cy = c.closeCyDip * s;
             const float crPx = kCloseRadius * s;
             ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), crPx, crPx),
-                             closeHot ? closeRed.get() : closeMuted.get());
+                             closeHot ? accentBorder.get() : closeMuted.get());
             if (hovered) {
                 const float d = 2.6f * s;
-                ctx->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), whiteBr.get(),
+                const auto glyph = closeHot ? whiteBr.get() : textBr.get();
+                ctx->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), glyph,
                               1.2f * s);
-                ctx->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx - d, cy + d), whiteBr.get(),
+                ctx->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx - d, cy + d), glyph,
                               1.2f * s);
             }
         }

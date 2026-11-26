@@ -38,10 +38,15 @@ struct Theme {
 
     float noiseOpacity = 0.03f;
     float shadowOpacity = 0.36f;
+    float blurSigma = 22.0f;
+    float cornerRadius = 12.0f;
 
     static Theme Detect();
     static Theme Dark(bool transparency);
     static Theme Light(bool transparency);
 
     Theme WithGlassOpacity(float opacity) const;
+    Theme WithBlur(float blur) const;
+    Theme WithCustomColor(uint8_t r, uint8_t g, uint8_t b) const;
+    uint8_t MaskAlpha() const;
 };

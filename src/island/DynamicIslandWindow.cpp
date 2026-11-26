@@ -276,15 +276,20 @@ void DynamicIslandWindow::Redraw() {
 
         winrt::com_ptr<ID2D1SolidColorBrush> blackB, rimB, shadowB, whiteB, subB, pinkB, accentB, hoverB,
             lensB, dotB;
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0.04f, 0.045f, 0.055f, 0.97f), blackB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f), rimB.put());
+        RgbaColor islandBg = m_theme.tint;
+        islandBg.a = std::max<uint8_t>(islandBg.a, 232);
+        ctx->CreateSolidColorBrush(islandBg.ToD2D(), blackB.put());
+        ctx->CreateSolidColorBrush(
+            m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.16f) : D2D1::ColorF(0, 0, 0, 0.10f), rimB.put());
         ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.28f), shadowB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.98f, 1.0f, 0.98f), whiteB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0.76f, 0.78f, 0.84f, 0.80f), subB.put());
+        D2D1_COLOR_F islandText = m_theme.tooltipText.ToD2D();
+        ctx->CreateSolidColorBrush(islandText, whiteB.put());
+        islandText.a *= 0.68f;
+        ctx->CreateSolidColorBrush(islandText, subB.put());
         ctx->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.30f, 0.48f, 0.96f), pinkB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(10 / 255.0f, 132 / 255.0f, 1.0f, 0.96f), accentB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.15f), hoverB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0.10f, 0.12f, 0.18f, 1.0f), lensB.put());
+        ctx->CreateSolidColorBrush(m_theme.indicator.ToD2D(), accentB.put());
+        ctx->CreateSolidColorBrush(m_theme.separator.ToD2D(), hoverB.put());
+        ctx->CreateSolidColorBrush(m_theme.solidTint.ToD2D(), lensB.put());
         ctx->CreateSolidColorBrush(D2D1::ColorF(48 / 255.0f, 209 / 255.0f, 88 / 255.0f, 0.95f), dotB.put());
 
         // 1. 绘制岛体轮廓：刘海屏模式（带顶部凹耳贝塞尔曲线）vs 灵动胶囊模式

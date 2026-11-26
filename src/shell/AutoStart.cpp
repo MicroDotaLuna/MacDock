@@ -6,7 +6,7 @@
 namespace {
 
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr wchar_t kValueName[] = L"MacDock";
+constexpr wchar_t kValueName[] = L"WIN DOCK";
 
 std::wstring CurrentExeQuoted() {
     wchar_t buf[MAX_PATH * 2]{};

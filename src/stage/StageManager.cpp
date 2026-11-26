@@ -7,6 +7,7 @@
 #include "shell/Launcher.h"
 #include "stage/StageManager.h"
 #include "ui/MacAppIcons.h"
+#include "ui/WhiteSurIcons.h"
 
 #ifndef PW_RENDERFULLCONTENT
 #define PW_RENDERFULLCONTENT 0x00000002
@@ -16,6 +17,15 @@ namespace {
 
 constexpr wchar_t kStageStripClass[] = L"MacDockStageManagerStrip";
 constexpr wchar_t kStageTriggerClass[] = L"MacDockStageManagerTrigger";
+constexpr float kShadowPad = 12.0f;
+constexpr float kPanelPad = 10.0f;
+constexpr float kPanelRadius = 10.0f;
+constexpr float kCardW = 156.0f;
+constexpr float kCardGap = 10.0f;
+constexpr float kMinCardH = 92.0f;
+constexpr float kMaxCardH = 124.0f;
+constexpr float kStripFootprintDip = kPanelPad * 2.0f + kCardW + kShadowPad * 2.0f;
+const D2D1_COLOR_F kAccent = D2D1::ColorF(0.0f, 120.0f / 255.0f, 215.0f / 255.0f, 1.0f);
 
 std::mutex g_stageMutex;
 std::vector<HWND> g_stageHiddenHwnds;
@@ -101,103 +111,84 @@ IconBitmap CaptureWindowThumb(HWND hwnd, bool allowPrintWindow) {
     return out;
 }
 
-// 绘制 macOS 台前调度标志性的 3D 透视侧倾窗口卡片（左侧略高、右侧内收梯形透视 + 立体投影 + 高光描边）
-void DrawTiltedWindowQuad(ID2D1DeviceContext* ctx, const IconBitmap& snap, float x, float y, float w,
-                          float h, float taperRightRatio, float alpha, bool hovered,
-                          const std::wstring& fallbackTitle, IDWriteTextFormat* tipFmt) {
-    const float insetY = h * taperRightRatio;
-    const D2D1_POINT_2F pTL = D2D1::Point2F(x, y);
-    const D2D1_POINT_2F pTR = D2D1::Point2F(x + w, y + insetY);
-    const D2D1_POINT_2F pBR = D2D1::Point2F(x + w, y + h - insetY * 0.82f);
-    const D2D1_POINT_2F pBL = D2D1::Point2F(x, y + h);
+float PanelTintAlpha(const Theme& theme) {
+    if (!theme.transparency) return 0.96f;
+    return theme.dark ? 0.78f : 0.82f;
+}
+
+D2D1_COLOR_F CardFill(const Theme& theme, bool hovered) {
+    if (theme.dark) return D2D1::ColorF(hovered ? 0.235f : 0.195f, hovered ? 0.235f : 0.195f,
+                                        hovered ? 0.235f : 0.195f, 0.96f);
+    return D2D1::ColorF(hovered ? 0.995f : 1.0f, hovered ? 0.995f : 1.0f,
+                        hovered ? 0.995f : 1.0f, hovered ? 0.98f : 0.94f);
+}
+
+D2D1_COLOR_F CardStroke(const Theme& theme) {
+    return theme.dark ? D2D1::ColorF(1, 1, 1, 0.10f) : D2D1::ColorF(0, 0, 0, 0.075f);
+}
+
+void DrawWindowPreview(ID2D1DeviceContext* ctx, const IconBitmap& snap, const D2D1_RECT_F& rc,
+                       float radius, float alpha = 1.0f) {
+    if (snap.Empty() || rc.right <= rc.left || rc.bottom <= rc.top) return;
 
     winrt::com_ptr<ID2D1Factory> factory;
     ctx->GetFactory(factory.put());
     if (!factory) return;
-
-    auto buildQuadGeo = [&](float ox, float oy) {
-        winrt::com_ptr<ID2D1PathGeometry> geo;
-        factory->CreatePathGeometry(geo.put());
-        winrt::com_ptr<ID2D1GeometrySink> sink;
-        if (geo && SUCCEEDED(geo->Open(sink.put()))) {
-            sink->BeginFigure(D2D1::Point2F(pTL.x + ox, pTL.y + oy), D2D1_FIGURE_BEGIN_FILLED);
-            sink->AddLine(D2D1::Point2F(pTR.x + ox, pTR.y + oy));
-            sink->AddLine(D2D1::Point2F(pBR.x + ox, pBR.y + oy));
-            sink->AddLine(D2D1::Point2F(pBL.x + ox, pBL.y + oy));
-            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink->Close();
-        }
-        return geo;
-    };
-
-    // 1. 直接投射在桌面壁纸上的柔和透视阴影
-    for (int sIdx = 3; sIdx >= 1; --sIdx) {
-        auto shGeo = buildQuadGeo(sIdx * 2.2f, sIdx * 3.0f);
-        winrt::com_ptr<ID2D1SolidColorBrush> shB;
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.11f * alpha * (4 - sIdx)), shB.put());
-        if (shGeo && shB) ctx->FillGeometry(shGeo.get(), shB.get());
+    winrt::com_ptr<ID2D1RoundedRectangleGeometry> geometry;
+    if (FAILED(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(rc, radius, radius),
+                                                       geometry.put())) ||
+        !geometry) {
+        return;
     }
 
-    auto cardGeo = buildQuadGeo(0.0f, 0.0f);
-    if (!cardGeo) return;
-
-    // 2. 卡片底色 + 36 列垂直透视切片渲染真实窗口内容（完美适配任意 GPU，零锯齿）
-    winrt::com_ptr<ID2D1SolidColorBrush> plateB;
-    ctx->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.96f, 0.98f, 0.96f * alpha), plateB.put());
-    ctx->FillGeometry(cardGeo.get(), plateB.get());
-
-    if (!snap.Empty()) {
-        const auto props = D2D1::BitmapProperties1(
-            D2D1_BITMAP_OPTIONS_NONE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
-        winrt::com_ptr<ID2D1Bitmap1> bmp;
-        if (SUCCEEDED(ctx->CreateBitmap(
-                D2D1::SizeU(static_cast<UINT32>(snap.width), static_cast<UINT32>(snap.height)),
-                snap.bgra.data(), static_cast<UINT32>(snap.width) * 4, props, bmp.put())) &&
-            bmp) {
-            winrt::com_ptr<ID2D1Layer> layer;
-            ctx->CreateLayer(nullptr, layer.put());
-            if (layer) {
-                ctx->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), cardGeo.get()), layer.get());
-                constexpr int kCols = 24;
-                const float bw = static_cast<float>(snap.width);
-                const float bh = static_cast<float>(snap.height);
-                for (int c = 0; c < kCols; ++c) {
-                    const float u0 = static_cast<float>(c) / kCols;
-                    const float u1 = static_cast<float>(c + 1) / kCols;
-                    const float um = (u0 + u1) * 0.5f;
-                    const float topY = mathx::Lerp(pTL.y, pTR.y, um);
-                    const float botY = mathx::Lerp(pBL.y, pBR.y, um);
-                    const D2D1_RECT_F dst =
-                        D2D1::RectF(x + u0 * w, topY, x + u1 * w + 0.8f, botY);
-                    const D2D1_RECT_F src = D2D1::RectF(u0 * bw, 0.0f, u1 * bw, bh);
-                    ctx->DrawBitmap(bmp.get(), &dst, alpha, D2D1_INTERPOLATION_MODE_LINEAR, &src);
-                }
-                ctx->PopLayer();
-            }
-        }
-    } else if (tipFmt && !fallbackTitle.empty()) {
-        winrt::com_ptr<ID2D1SolidColorBrush> txtB;
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.25f, 0.32f, 0.85f * alpha), txtB.put());
-        ctx->DrawTextW(fallbackTitle.c_str(), static_cast<UINT32>(fallbackTitle.size()), tipFmt,
-                       D2D1::RectF(x + 10.0f, y + h * 0.32f, x + w - 10.0f, y + h * 0.68f), txtB.get());
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+    winrt::com_ptr<ID2D1Bitmap1> bitmap;
+    if (FAILED(ctx->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(snap.width),
+                                            static_cast<UINT32>(snap.height)),
+                                snap.bgra.data(), static_cast<UINT32>(snap.width) * 4, props,
+                                bitmap.put())) ||
+        !bitmap) {
+        return;
     }
 
-    // 3. iOS 26 液态玻璃菲涅耳折射高光边（悬停时柔和蓝白辉光）
-    const D2D1_GRADIENT_STOP rimStops[3] = {
-        {0.0f, hovered ? D2D1::ColorF(0.45f, 0.82f, 1.0f, 0.98f)
-                       : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.72f * alpha)},
-        {0.55f, hovered ? D2D1::ColorF(0.16f, 0.58f, 1.0f, 0.76f)
-                        : D2D1::ColorF(0.88f, 0.94f, 1.0f, 0.24f * alpha)},
-        {1.0f, hovered ? D2D1::ColorF(0.60f, 0.88f, 1.0f, 0.94f)
-                       : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.52f * alpha)},
-    };
-    winrt::com_ptr<ID2D1GradientStopCollection> rCol;
-    winrt::com_ptr<ID2D1LinearGradientBrush> rimB;
-    if (SUCCEEDED(ctx->CreateGradientStopCollection(rimStops, 3, rCol.put())) &&
-        SUCCEEDED(ctx->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(pTL, pBR), rCol.get(), rimB.put()))) {
-        ctx->DrawGeometry(cardGeo.get(), rimB.get(), hovered ? 2.1f : 1.15f);
+    const float areaW = rc.right - rc.left;
+    const float areaH = rc.bottom - rc.top;
+    const float sourceAspect = static_cast<float>(snap.width) / static_cast<float>(snap.height);
+    const float areaAspect = areaW / areaH;
+    float dstW = areaW;
+    float dstH = areaH;
+    if (areaAspect > sourceAspect) {
+        dstW = areaH * sourceAspect;
+    } else {
+        dstH = areaW / sourceAspect;
+    }
+    const D2D1_RECT_F dst = D2D1::RectF(rc.left + (areaW - dstW) * 0.5f,
+                                        rc.top + (areaH - dstH) * 0.5f,
+                                        rc.left + (areaW + dstW) * 0.5f,
+                                        rc.top + (areaH + dstH) * 0.5f);
+
+    winrt::com_ptr<ID2D1Layer> layer;
+    ctx->CreateLayer(nullptr, layer.put());
+    if (!layer) return;
+    ctx->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), geometry.get()), layer.get());
+    ctx->DrawBitmap(bitmap.get(), &dst, alpha, D2D1_INTERPOLATION_MODE_LINEAR);
+    ctx->PopLayer();
+}
+
+void DrawAppIcon(ID2D1DeviceContext* ctx, const IconBitmap& icon, const D2D1_RECT_F& dst) {
+    if (icon.Empty() || dst.right <= dst.left || dst.bottom <= dst.top) return;
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    winrt::com_ptr<ID2D1Bitmap1> bitmap;
+    if (SUCCEEDED(ctx->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(icon.width),
+                                                static_cast<UINT32>(icon.height)),
+                                    icon.bgra.data(), static_cast<UINT32>(icon.width) * 4, props,
+                                    bitmap.put())) &&
+        bitmap) {
+        ctx->DrawBitmap(bitmap.get(), &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
     }
 }
 
@@ -205,6 +196,7 @@ void DrawTiltedWindowQuad(ID2D1DeviceContext* ctx, const IconBitmap& snap, float
 
 StageManager::~StageManager() {
     RestoreAllManagedWindows();
+    m_glass.ReleaseSurfaces();
     if (m_triggerHwnd) DestroyWindow(m_triggerHwnd);
     if (m_stripHwnd) DestroyWindow(m_stripHwnd);
 }
@@ -223,7 +215,6 @@ void StageManager::EmergencyRestoreWindows() {
 }
 
 void StageManager::Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsDevice& gfx) {
-    m_host = &host;
     m_gfx = &gfx;
 
     WNDCLASSEXW wc{};
@@ -241,29 +232,25 @@ void StageManager::Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsDe
 
     m_stripHwnd = CreateWindowExW(
         WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-        kStageStripClass, L"MacDockStageManager", WS_POPUP, 0, 0, 190, 560, nullptr, nullptr, hInst, this);
+        kStageStripClass, L"MacDockStageManager", WS_POPUP, 0, 0, 212, 560, nullptr, nullptr, hInst, this);
     m_triggerHwnd = CreateWindowExW(
         WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
         kStageTriggerClass, L"MacDockStageTrigger", WS_POPUP, 0, 0, 5, 420, nullptr, nullptr, hInst, this);
 
     if (m_stripHwnd) {
-        const auto& c = host.GetCompositor();
-        m_target = host.CreateWindowTarget(m_stripHwnd, true);
-        m_root = c.CreateContainerVisual();
-        m_root.RelativeSizeAdjustment({1.0f, 1.0f});
-        m_canvas = c.CreateSpriteVisual();
-        m_canvas.RelativeSizeAdjustment({1.0f, 1.0f});
-        m_root.Children().InsertAtTop(m_canvas);
-        m_target.Root(m_root);
+        m_glass.Attach(m_stripHwnd, host, gfx, true);
     }
 }
 
 void StageManager::Configure(bool enabled, bool autoHide, int maxGroups, HMONITOR monitor, float dpiScale,
                              const Theme& theme, bool menuBarVisible, bool useMacIcons) {
     const bool wasEnabled = m_enabled;
+    const bool iconSettingsChanged =
+        m_useMacIcons != useMacIcons || std::fabs(m_dpiScale - std::max(1.0f, dpiScale)) > 0.01f;
     m_enabled = enabled;
     m_autoHide = autoHide;
     m_useMacIcons = useMacIcons;
+    if (iconSettingsChanged) m_iconCache.clear();
     m_maxGroups = std::clamp(maxGroups, 3, 6);
     m_monitor = monitor;
     m_dpiScale = std::max(1.0f, dpiScale);
@@ -272,8 +259,7 @@ void StageManager::Configure(bool enabled, bool autoHide, int maxGroups, HMONITO
 
     if (!m_enabled) {
         if (wasEnabled) RestoreAllManagedWindows();
-        m_surface = nullptr;
-        if (m_canvas) m_canvas.Brush(nullptr);
+        m_glass.ReleaseSurfaces();
         if (m_stripHwnd) ShowWindow(m_stripHwnd, SW_HIDE);
         if (m_triggerHwnd) ShowWindow(m_triggerHwnd, SW_HIDE);
         return;
@@ -302,6 +288,7 @@ void StageManager::Configure(bool enabled, bool autoHide, int maxGroups, HMONITO
 
 void StageManager::ApplyTheme(const Theme& theme) {
     m_theme = theme;
+    m_glass.ApplyTheme(theme, PanelTintAlpha(theme));
     if (m_enabled && m_stripHwnd && !m_cards.empty()) Redraw();
 }
 
@@ -359,7 +346,8 @@ void StageManager::NudgeActiveStageWindowsAwayFromStrip() {
     mi.cbSize = sizeof(mi);
     if (!GetMonitorInfoW(mon, &mi)) return;
 
-    const int safeLeft = mi.rcWork.left + static_cast<int>(std::lround(174.0f * m_dpiScale));
+    const int safeLeft =
+        mi.rcWork.left + static_cast<int>(std::ceil((kStripFootprintDip + 8.0f) * m_dpiScale));
     const int maxStageW = std::max(480, static_cast<int>(mi.rcWork.right - safeLeft - 14 * m_dpiScale));
 
     for (const auto& app : m_apps) {
@@ -499,34 +487,30 @@ void StageManager::RebuildCards() {
     m_cards.clear();
     m_hoverIndex = -1;
 
-    if (!m_enabled || !m_stripHwnd || !m_host || !m_gfx) return;
+    if (!m_enabled || !m_stripHwnd || !m_gfx) return;
 
     const auto inactiveKeys = m_logic.InactiveGroups(m_maxGroups);
-    if (inactiveKeys.empty()) {
+    std::vector<const TrackedApp*> groups;
+    groups.reserve(inactiveKeys.size());
+    for (const auto& key : inactiveKeys) {
+        auto it = std::find_if(m_apps.begin(), m_apps.end(),
+                               [&](const TrackedApp& a) { return a.key == key; });
+        if (it != m_apps.end() && !it->windows.empty()) groups.push_back(&*it);
+    }
+    if (groups.empty()) {
         ShowWindow(m_stripHwnd, SW_HIDE);
         if (m_triggerHwnd) ShowWindow(m_triggerHwnd, SW_HIDE);
         return;
     }
 
-    constexpr float kLeftPad = 14.0f;
-    constexpr float kTopPad = 10.0f;
-    constexpr float kCardW = 142.0f;
-    constexpr float kCardH = 104.0f;
-    constexpr float kCardGap = 20.0f;
-
-    const int iconPx = std::clamp(static_cast<int>(std::lround(44.0f * m_dpiScale)), 48, 128);
-    float curY = kTopPad;
-    for (const auto& key : inactiveKeys) {
-        auto it = std::find_if(m_apps.begin(), m_apps.end(),
-                               [&](const TrackedApp& a) { return a.key == key; });
-        if (it == m_apps.end() || it->windows.empty()) continue;
-
+    const int iconPx = std::clamp(static_cast<int>(std::lround(32.0f * m_dpiScale)), 32, 128);
+    for (const auto* app : groups) {
         GroupCard card;
-        card.appKey = it->key;
-        card.appName = it->displayName;
-        card.exePath = it->exePath;
-        card.aumid = it->aumid;
-        for (const auto& w : it->windows) {
+        card.appKey = app->key;
+        card.appName = app->displayName;
+        card.exePath = app->exePath;
+        card.aumid = app->aumid;
+        for (const auto& w : app->windows) {
             if (w.hwnd && IsWindow(w.hwnd)) card.hwnds.push_back(w.hwnd);
         }
         if (card.hwnds.empty()) continue;
@@ -540,51 +524,65 @@ void StageManager::RebuildCards() {
             }
         }
 
-        auto icIt = m_iconCache.find(it->key);
+        auto icIt = m_iconCache.find(app->key);
         if (icIt == m_iconCache.end()) {
-            const std::wstring target =
-                !it->aumid.empty() ? (L"shell:AppsFolder\\" + it->aumid) : it->exePath;
-            IconBitmap ico;
-            if (m_useMacIcons) {
-                ico = MacAppIcons::TryRenderForTarget(target, it->displayName, iconPx);
+            IconBitmap icon;
+            if (!app->exePath.empty()) {
+                const std::wstring exeName = std::filesystem::path(app->exePath).filename().wstring();
+                icon = WhiteSurIcons::TryGet(exeName, iconPx);
             }
-            if (ico.Empty()) {
-                ico = IconExtractor::ExtractForWindow(card.hwnds[0], it->exePath, it->aumid, iconPx);
+            if (icon.Empty() && m_useMacIcons) {
+                const std::wstring target =
+                    !app->aumid.empty() ? (L"shell:AppsFolder\\" + app->aumid) : app->exePath;
+                icon = MacAppIcons::TryRenderForTarget(target, app->displayName, iconPx);
             }
-            icIt = m_iconCache.emplace(it->key, std::move(ico)).first;
+            if (icon.Empty()) {
+                icon = IconExtractor::ExtractForWindow(card.hwnds[0], app->exePath, app->aumid, iconPx);
+            }
+            icIt = m_iconCache.emplace(app->key, std::move(icon)).first;
         }
         card.appIcon = icIt->second;
-
-        card.xDip = kLeftPad;
-        card.yDip = curY;
-        card.wDip = kCardW;
-        card.hDip = kCardH;
-        curY += kCardH + kCardGap;
         m_cards.push_back(std::move(card));
     }
 
     if (m_cards.empty()) {
         ShowWindow(m_stripHwnd, SW_HIDE);
+        if (m_triggerHwnd) ShowWindow(m_triggerHwnd, SW_HIDE);
         return;
     }
 
-    const float totalW = kCardW + kLeftPad + 22.0f;
-    const float totalH = curY - kCardGap + 22.0f;
-    m_winW = std::max(120, static_cast<int>(std::ceil(totalW * m_dpiScale)));
-    m_winH = std::max(120, static_cast<int>(std::ceil(totalH * m_dpiScale)));
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    const bool hasMonitor = GetMonitorInfoW(m_monitor ? m_monitor : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi) != 0;
+    const float monitorHeightDip = hasMonitor
+                                       ? static_cast<float>(mi.rcMonitor.bottom - mi.rcMonitor.top) / m_dpiScale
+                                       : 900.0f;
+    const float topOffsetDip = m_menuBarVisible ? 36.0f : 14.0f;
+    const float availableHeightDip = std::max(240.0f, monitorHeightDip - topOffsetDip - 82.0f);
+    const float count = static_cast<float>(m_cards.size());
+    const float fittedCardH =
+        (availableHeightDip - kPanelPad * 2.0f - kCardGap * (count - 1.0f)) / count;
+    const float cardH = std::clamp(kMaxCardH, kMinCardH, fittedCardH);
+    const float panelW = kPanelPad * 2.0f + kCardW;
+    const float panelH = kPanelPad * 2.0f + count * cardH + (count - 1.0f) * kCardGap;
 
-    if (!m_surface) {
-        m_surface = m_host->CreateDrawingSurface(m_winW, m_winH);
-        auto sb = m_host->GetCompositor().CreateSurfaceBrush(m_surface);
-        sb.Stretch(wuc::CompositionStretch::Fill);
-        m_canvas.Brush(sb);
-    } else {
-        m_surface.Resize({m_winW, m_winH});
+    for (size_t i = 0; i < m_cards.size(); ++i) {
+        auto& card = m_cards[i];
+        card.xDip = kPanelPad;
+        card.yDip = kPanelPad + static_cast<float>(i) * (cardH + kCardGap);
+        card.wDip = kCardW;
+        card.hDip = cardH;
     }
+
+    m_winW = std::max(120, static_cast<int>(std::ceil((panelW + kShadowPad * 2.0f) * m_dpiScale)));
+    m_winH = std::max(120, static_cast<int>(std::ceil((panelH + kShadowPad * 2.0f) * m_dpiScale)));
+    m_glass.ConfigureCard(panelW, panelH, kShadowPad, kPanelRadius, m_dpiScale, m_theme, 28.0f,
+                          PanelTintAlpha(m_theme));
 
     if (m_gfx->DWriteFactory()) {
         m_badgeFmt = nullptr;
         m_tipFmt = nullptr;
+        m_labelFmt = nullptr;
         m_gfx->DWriteFactory()->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
                                                  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                                  10.0f * m_dpiScale, L"zh-CN", m_badgeFmt.put());
@@ -594,10 +592,19 @@ void StageManager::RebuildCards() {
         }
         m_gfx->DWriteFactory()->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                                  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                                 11.0f * m_dpiScale, L"zh-CN", m_tipFmt.put());
+                                                 10.5f * m_dpiScale, L"zh-CN", m_tipFmt.put());
         if (m_tipFmt) {
             m_tipFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             m_tipFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            m_tipFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+        m_gfx->DWriteFactory()->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                                 11.0f * m_dpiScale, L"zh-CN", m_labelFmt.put());
+        if (m_labelFmt) {
+            m_labelFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            m_labelFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            m_labelFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         }
     }
 
@@ -626,7 +633,8 @@ void StageManager::CheckAutoHide() {
         MONITORINFO mi{};
         mi.cbSize = sizeof(mi);
         if (GetMonitorInfoW(mon, &mi)) {
-            const int leftZone = mi.rcWork.left + static_cast<int>(std::ceil(162.0f * m_dpiScale));
+            const int leftZone =
+                mi.rcWork.left + static_cast<int>(std::ceil((kStripFootprintDip + 8.0f) * m_dpiScale));
             for (const auto& app : m_apps) {
                 if (!m_logic.IsActive(app.key)) continue;
                 for (const auto& w : app.windows) {
@@ -679,73 +687,123 @@ void StageManager::UpdateStripPlacement() {
 }
 
 void StageManager::Redraw() {
-    if (!m_host || !m_surface) return;
+    if (!m_enabled || m_cards.empty()) return;
     const float s = m_dpiScale;
+    const float wPx = m_glass.CardWidthPx();
+    const float hPx = m_glass.CardHeightPx();
+    const float line = std::max(1.0f, std::round(s));
 
-    m_host->Draw(m_surface, m_winW, m_winH, [&](ID2D1DeviceContext* ctx) {
+    m_glass.DrawForeground([&](ID2D1DeviceContext* ctx) {
         ctx->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
-        winrt::com_ptr<ID2D1SolidColorBrush> badgeBg, whiteB, iconShadowB;
-        ctx->CreateSolidColorBrush(D2D1::ColorF(10 / 255.0f, 132 / 255.0f, 1.0f, 0.96f), badgeBg.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.98f), whiteB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.34f), iconShadowB.put());
+        winrt::com_ptr<ID2D1SolidColorBrush> panelStroke, cardBg, cardHover, backBg, previewBg;
+        winrt::com_ptr<ID2D1SolidColorBrush> accentB, textB, secondaryB, badgeBg, onAccentB, iconFallbackBg;
+        ctx->CreateSolidColorBrush(CardStroke(m_theme), panelStroke.put());
+        ctx->CreateSolidColorBrush(CardFill(m_theme, false), cardBg.put());
+        ctx->CreateSolidColorBrush(CardFill(m_theme, true), cardHover.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(0.16f, 0.16f, 0.16f, 0.94f)
+                                                : D2D1::ColorF(0.90f, 0.90f, 0.90f, 0.94f),
+                                   backBg.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(0.08f, 0.08f, 0.08f, 0.72f)
+                                                : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.045f),
+                                   previewBg.put());
+        ctx->CreateSolidColorBrush(kAccent, accentB.put());
+        ctx->CreateSolidColorBrush(m_theme.tooltipText.ToD2D(), textB.put());
+        D2D1_COLOR_F secondary = m_theme.tooltipText.ToD2D();
+        secondary.a *= 0.68f;
+        ctx->CreateSolidColorBrush(secondary, secondaryB.put());
+        ctx->CreateSolidColorBrush(kAccent, badgeBg.put());
+        ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), onAccentB.put());
+        ctx->CreateSolidColorBrush(m_theme.dark ? D2D1::ColorF(1, 1, 1, 0.10f)
+                                                : D2D1::ColorF(0, 0, 0, 0.055f),
+                                   iconFallbackBg.put());
 
-        const auto bmpProps = D2D1::BitmapProperties1(
-            D2D1_BITMAP_OPTIONS_NONE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        const float panelInset = line * 0.5f;
+        ctx->DrawRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(panelInset, panelInset, wPx - panelInset, hPx - panelInset),
+                              kPanelRadius * s - panelInset, kPanelRadius * s - panelInset),
+            panelStroke.get(), line);
 
         for (size_t i = 0; i < m_cards.size(); ++i) {
             const auto& c = m_cards[i];
-            const bool hov = (static_cast<int>(i) == m_hoverIndex);
-            const float liftX = hov ? 5.0f * s : 0.0f;
-            const float x = (c.xDip + 6.0f) * s + liftX;
+            const bool hov = static_cast<int>(i) == m_hoverIndex;
+            const float x = c.xDip * s;
             const float y = c.yDip * s;
-            const float w = (c.wDip - 10.0f) * s;
-            const float h = (c.hDip - 8.0f) * s;
+            const float w = c.wDip * s;
+            const float h = c.hDip * s;
+            const D2D1_RECT_F rc = D2D1::RectF(x, y, x + w, y + h);
+            const float radius = 8.0f * s;
 
-            // 多窗口组：先绘制后层错位侧倾窗口（形成 macOS 叠放景深）
             if (c.hwnds.size() > 1) {
-                DrawTiltedWindowQuad(ctx, c.backWindowSnap.Empty() ? c.windowSnap : c.backWindowSnap,
-                                     x + 9.0f * s, y - 6.0f * s, w * 0.92f, h * 0.92f, 0.11f, 0.78f, false,
-                                     L"", nullptr);
+                const D2D1_RECT_F backRc = D2D1::RectF(x + 5.0f * s, y - 3.0f * s,
+                                                        x + w, y + h - 4.0f * s);
+                ctx->FillRoundedRectangle(D2D1::RoundedRect(backRc, radius, radius), backBg.get());
+                ctx->DrawRoundedRectangle(D2D1::RoundedRect(backRc, radius, radius), panelStroke.get(), line);
+                const D2D1_RECT_F backPreview = D2D1::RectF(
+                    backRc.left + 6.0f * s, backRc.top + 6.0f * s,
+                    backRc.right - 6.0f * s, backRc.bottom - 30.0f * s);
+                ctx->FillRoundedRectangle(D2D1::RoundedRect(backPreview, 5.0f * s, 5.0f * s),
+                                          previewBg.get());
+                ctx->DrawRoundedRectangle(D2D1::RoundedRect(backPreview, 5.0f * s, 5.0f * s),
+                                          panelStroke.get(), line);
+                DrawWindowPreview(ctx, c.backWindowSnap.Empty() ? c.windowSnap : c.backWindowSnap,
+                                  backPreview, 5.0f * s, 0.78f);
             }
 
-            // 前层主侧倾窗口（左侧高、右侧内收透视）
-            DrawTiltedWindowQuad(ctx, c.windowSnap, x, y, w, h, 0.11f, 1.0f, hov, c.appName, m_tipFmt.get());
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(rc, radius, radius),
+                                      hov ? cardHover.get() : cardBg.get());
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(rc, radius, radius),
+                                      hov ? accentB.get() : panelStroke.get(), line);
+            if (hov) {
+                ctx->FillRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(x + 2.0f * s, y + 18.0f * s,
+                                                  x + 5.0f * s, y + h - 18.0f * s),
+                                      1.5f * s, 1.5f * s),
+                    accentB.get());
+            }
 
-            // 左下角标志性叠放圆角应用图标徽章（与 macOS 台前调度实拍图 1:1 对齐！）
-            const float icoSz = (hov ? 36.0f : 33.0f) * s;
-            const float icoX = x - 8.0f * s;
-            const float icoY = y + h - icoSz + 6.0f * s;
-            ctx->FillRoundedRectangle(
-                D2D1::RoundedRect(
-                    D2D1::RectF(icoX + 1.5f * s, icoY + 2.5f * s, icoX + icoSz + 1.5f * s,
-                                icoY + icoSz + 2.5f * s),
-                    8.0f * s, 8.0f * s),
-                iconShadowB.get());
+            const D2D1_RECT_F preview = D2D1::RectF(x + 8.0f * s, y + 8.0f * s,
+                                                    x + w - 8.0f * s, y + h - 44.0f * s);
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(preview, 5.0f * s, 5.0f * s), previewBg.get());
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(preview, 5.0f * s, 5.0f * s), panelStroke.get(), line);
+            if (!c.windowSnap.Empty()) {
+                DrawWindowPreview(ctx, c.windowSnap, preview, 5.0f * s);
+            } else if (m_tipFmt && !c.appName.empty()) {
+                ctx->DrawTextW(c.appName.c_str(), static_cast<UINT32>(c.appName.size()), m_tipFmt.get(),
+                               preview, secondaryB.get());
+            }
 
+            const float iconSize = 24.0f * s;
+            const D2D1_RECT_F iconRc = D2D1::RectF(x + 10.0f * s, y + h - 32.0f * s,
+                                                   x + 10.0f * s + iconSize, y + h - 8.0f * s);
             if (!c.appIcon.Empty()) {
-                winrt::com_ptr<ID2D1Bitmap1> ibmp;
-                if (SUCCEEDED(ctx->CreateBitmap(
-                        D2D1::SizeU(static_cast<UINT32>(c.appIcon.width),
-                                    static_cast<UINT32>(c.appIcon.height)),
-                        c.appIcon.bgra.data(), static_cast<UINT32>(c.appIcon.width) * 4, bmpProps,
-                        ibmp.put())) &&
-                    ibmp) {
-                    const D2D1_RECT_F dst = D2D1::RectF(icoX, icoY, icoX + icoSz, icoY + icoSz);
-                    ctx->DrawBitmap(ibmp.get(), &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                DrawAppIcon(ctx, c.appIcon, iconRc);
+            } else {
+                ctx->FillRoundedRectangle(D2D1::RoundedRect(iconRc, 5.0f * s, 5.0f * s),
+                                          iconFallbackBg.get());
+                if (m_badgeFmt && !c.appName.empty()) {
+                    const std::wstring initial = c.appName.substr(0, 1);
+                    ctx->DrawTextW(initial.c_str(), static_cast<UINT32>(initial.size()), m_badgeFmt.get(),
+                                   iconRc, textB.get());
                 }
             }
 
-            // 多窗口数量角标
-            if (c.hwnds.size() > 1 && m_badgeFmt) {
-                const float bx = x + w - 4.0f * s;
-                const float by = y + 10.0f * s;
-                const float br = 8.5f * s;
+            const bool multi = c.hwnds.size() > 1;
+            if (m_labelFmt && !c.appName.empty()) {
+                ctx->DrawTextW(c.appName.c_str(), static_cast<UINT32>(c.appName.size()), m_labelFmt.get(),
+                               D2D1::RectF(x + 40.0f * s, y + h - 34.0f * s,
+                                           x + w - (multi ? 30.0f : 10.0f) * s, y + h - 6.0f * s),
+                               textB.get());
+            }
+
+            if (multi && m_badgeFmt) {
+                const float bx = x + w - 16.0f * s;
+                const float by = y + h - 20.0f * s;
+                const float br = 9.0f * s;
                 ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bx, by), br, br), badgeBg.get());
-                const std::wstring cnt = std::to_wstring(c.hwnds.size());
-                ctx->DrawTextW(cnt.c_str(), static_cast<UINT32>(cnt.size()), m_badgeFmt.get(),
-                               D2D1::RectF(bx - br, by - br, bx + br, by + br), whiteB.get());
+                const std::wstring count = std::to_wstring(c.hwnds.size());
+                ctx->DrawTextW(count.c_str(), static_cast<UINT32>(count.size()), m_badgeFmt.get(),
+                               D2D1::RectF(bx - br, by - br, bx + br, by + br), onAccentB.get());
             }
         }
     });
@@ -754,8 +812,7 @@ void StageManager::Redraw() {
 int StageManager::HitTestCard(float lx, float ly) const {
     for (size_t i = 0; i < m_cards.size(); ++i) {
         const auto& c = m_cards[i];
-        if (lx >= c.xDip - 8.0f && lx <= c.xDip + c.wDip + 8.0f && ly >= c.yDip - 4.0f &&
-            ly <= c.yDip + c.hDip + 8.0f) {
+        if (lx >= c.xDip && lx <= c.xDip + c.wDip && ly >= c.yDip && ly <= c.yDip + c.hDip) {
             return static_cast<int>(i);
         }
     }
@@ -810,8 +867,9 @@ LRESULT StageManager::HandleStripMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 TrackMouseEvent(&tme);
                 m_pointerOverStrip = true;
             }
-            const float lx = static_cast<float>(GET_X_LPARAM(lParam)) / m_dpiScale;
-            const float ly = static_cast<float>(GET_Y_LPARAM(lParam)) / m_dpiScale;
+            const float padDip = m_glass.ShadowPadPx() / m_dpiScale;
+            const float lx = static_cast<float>(GET_X_LPARAM(lParam)) / m_dpiScale - padDip;
+            const float ly = static_cast<float>(GET_Y_LPARAM(lParam)) / m_dpiScale - padDip;
             const int hit = HitTestCard(lx, ly);
             if (hit != m_hoverIndex) {
                 m_hoverIndex = hit;
@@ -830,8 +888,9 @@ LRESULT StageManager::HandleStripMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             return 0;
 
         case WM_LBUTTONUP: {
-            const float lx = static_cast<float>(GET_X_LPARAM(lParam)) / m_dpiScale;
-            const float ly = static_cast<float>(GET_Y_LPARAM(lParam)) / m_dpiScale;
+            const float padDip = m_glass.ShadowPadPx() / m_dpiScale;
+            const float lx = static_cast<float>(GET_X_LPARAM(lParam)) / m_dpiScale - padDip;
+            const float ly = static_cast<float>(GET_Y_LPARAM(lParam)) / m_dpiScale - padDip;
             const int hit = HitTestCard(lx, ly);
             if (hit >= 0 && static_cast<size_t>(hit) < m_cards.size()) {
                 const bool shiftHeld = (GetKeyState(VK_SHIFT) & 0x8000) != 0;

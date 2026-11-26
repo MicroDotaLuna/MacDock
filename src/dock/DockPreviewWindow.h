@@ -6,6 +6,7 @@
 
 #include "app/Theme.h"
 #include "render/GlassSurfaceWindow.h"
+#include "shell/IconExtractor.h"
 #include "shell/WindowTracker.h"
 
 class CompositionHost;
@@ -45,6 +46,8 @@ private:
         float hDip = 148.0f;
         float closeCxDip = 0.0f;
         float closeCyDip = 0.0f;
+        IconBitmap appIcon;
+        winrt::com_ptr<ID2D1Bitmap1> appIconGpu;
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

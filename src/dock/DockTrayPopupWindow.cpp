@@ -13,7 +13,7 @@
 
 namespace {
 
-constexpr wchar_t kTrayPopupClass[] = L"MacDockTrayPopup";
+constexpr wchar_t kTrayPopupClass[] = L"Windows DockTrayPopup";
 constexpr float kPanelW = 368.0f;
 constexpr float kPanelH = 446.0f;
 constexpr float kShadowPad = 14.0f;
@@ -64,7 +64,7 @@ void DockTrayPopupWindow::Initialize(HINSTANCE hInst, CompositionHost& host, Gra
     RegisterClassExW(&wc);
 
     m_hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kTrayPopupClass,
-                             L"MacDockTrayPopup", WS_POPUP, 0, 0, 396, 474, nullptr, nullptr, hInst, this);
+                             L"Windows DockTrayPopup", WS_POPUP, 0, 0, 396, 474, nullptr, nullptr, hInst, this);
     if (!m_hwnd) return;
 
     const BOOL enableBackdrop = TRUE;
@@ -326,11 +326,24 @@ void DockTrayPopupWindow::Redraw() {
                             D2D1::SizeU(static_cast<UINT32>(ico.width), static_cast<UINT32>(ico.height)),
                             ico.bgra.data(), static_cast<UINT32>(ico.width) * 4, bmpProps, bmp.put())) &&
                         bmp) {
-                        const float icoSz = 18.0f * s;
+                        const float icoSz = m_iconSizeDip * s;
                         const float ix = (r.x + 9.0f) * s;
                         const float iy = (r.y + r.h * 0.5f) * s - icoSz * 0.5f;
                         const D2D1_RECT_F dst = D2D1::RectF(ix, iy, ix + icoSz, iy + icoSz);
-                        ctx->DrawBitmap(bmp.get(), &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                        // 需求4: 圆角裁剪图标（0 圆角时直接绘制，避免多余 layer 开销）
+                        if (m_iconCornerDip > 0.01f) {
+                            winrt::com_ptr<ID2D1Factory> factory;
+                            ctx->GetFactory(factory.put());
+                            winrt::com_ptr<ID2D1RoundedRectangleGeometry> geo;
+                            if (factory && SUCCEEDED(factory->CreateRoundedRectangleGeometry(
+                                    D2D1::RoundedRect(dst, m_iconCornerDip * s, m_iconCornerDip * s), geo.put()))) {
+                                ctx->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), geo.get()), nullptr);
+                                ctx->DrawBitmap(bmp.get(), &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                                ctx->PopLayer();
+                            }
+                        } else {
+                            ctx->DrawBitmap(bmp.get(), &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                        }
                     }
                 } else {
                     ctx->FillEllipse(

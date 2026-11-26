@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -16,11 +17,11 @@ class CompositionHost;
 class ContextMenuWindow;
 class GraphicsDevice;
 
-// 1:1 macOS Sequoia 旗舰级启动台（Launchpad v3.1）：
-// • 零卡顿：后台异步预提取应用图标 + 常驻 ID2D1Bitmap1 GPU 纹理缓存（悬停/翻页零磁盘 I/O、零重复上传）
-// • 真交互搜索框：点击聚焦光标、一键清空、完整中文输入法 (IME) 支持、中英文及汉字拼音首字母智能检索（如 wx->微信, jsq->计算器）
-// • 高级视觉：Windows 系统内置应用自动采用 macOS 原生超椭圆图标，小尺寸传统图标自动包裹精致柔光超椭圆底板，120Hz 翻页滑动与缩放动画
-// • 完整右键菜单：右击任意应用支持「打开」「打开文件所在位置」「固定/取消固定到程序坞」「卸载…」
+// Windows 11 Fluent 启动台：
+// • 中性 Mica 全屏背景、圆角应用卡片、细描边与 #0078D7 强调色
+// • 后台异步提取 WhiteSur 图标，未命中时回退系统图标，并常驻 GPU 纹理缓存
+// • 保留中文 IME、中英文/拼音首字母搜索、键盘翻页与打开、分页及右键应用管理
+// • 图标开关、主题或 DPI 变化时清理对应缓存，避免旧主题纹理复用
 class LaunchpadWindow {
 public:
     struct Callbacks {
@@ -38,6 +39,7 @@ public:
     void Toggle(const std::vector<DockItemConfig>& pinned, HMONITOR monitor, float dpiScale,
                 const Theme& theme, bool useMacIcons = true);
     void Hide();
+    void ApplyTheme(const Theme& theme);
     void InvalidateGpuIcons();
     bool IsVisible() const { return m_visible; }
     size_t AppCount() const;
@@ -55,8 +57,6 @@ private:
         std::wstring args;
         IconBitmap icon;
         winrt::com_ptr<ID2D1Bitmap1> gpuBitmap;
-        bool isMacReplaced = false;
-        bool needsSquirclePlate = false;
         bool iconReady = false;
     };
 
@@ -78,6 +78,7 @@ private:
     void StepAnim();
     void Redraw();
     int HitTestCell(float dipX, float dipY) const;
+    int HitTestPinned(float dipX, float dipY) const;
     bool IsPointInSearchBox(float dipX, float dipY, bool& outHitClear) const;
     void ShowAppContextMenu(size_t appIdx, int screenX, int screenY);
     int TotalPages() const;
@@ -88,6 +89,8 @@ private:
     GlassSurfaceWindow m_glass;
     Callbacks m_callbacks;
 
+    winrt::com_ptr<IDWriteTextFormat> m_titleFmt;
+    winrt::com_ptr<IDWriteTextFormat> m_metaFmt;
     winrt::com_ptr<IDWriteTextFormat> m_searchFmt;
     winrt::com_ptr<IDWriteTextFormat> m_labelFmt;
     winrt::com_ptr<IDWriteTextFormat> m_hintFmt;
@@ -95,6 +98,8 @@ private:
     mutable std::mutex m_iconMutex;
     std::atomic<bool> m_shuttingDown{false};
     std::atomic<bool> m_bgLoading{false};
+    uint32_t m_iconGeneration = 0;
+    int m_iconSizePx = 0;
 
     Theme m_theme{};
     float m_dpiScale = 1.0f;
@@ -113,6 +118,7 @@ private:
     std::wstring m_toastText;
     int m_page = 0;
     int m_hoverCell = -1;
+    int m_hoverPinned = -1;
 
     Spring m_openScale{0.93f, 0.0f, 1.0f};
     Spring m_pageOffsetDip{0.0f, 0.0f, 0.0f};
@@ -120,4 +126,5 @@ private:
     std::vector<AppEntry> m_allApps;
     std::vector<size_t> m_filtered;
     std::vector<CellSlot> m_pageSlots;
+    std::vector<CellSlot> m_pinnedSlots;
 };

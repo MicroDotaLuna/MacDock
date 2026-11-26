@@ -17,13 +17,13 @@ BEGIN
     BEGIN
         BLOCK "080404b0"
         BEGIN
-            VALUE "CompanyName", "爱运动的Cc"
-            VALUE "FileDescription", "MacDock v3.2 - iOS 26 液态玻璃原生 macOS 桌面体验套件"
+            VALUE "CompanyName", "MicroDotaLuna"
+            VALUE "FileDescription", "WIN DOCK v3.2 - Windows 11 Fluent 桌面体验套件"
             VALUE "FileVersion", "3.2.0.0"
             VALUE "InternalName", "MacDock"
-            VALUE "LegalCopyright", "Copyright (C) 2026 爱运动的Cc"
+            VALUE "LegalCopyright", "Copyright (C) 2026 MicroDotaLuna"
             VALUE "OriginalFilename", "MacDock.exe"
-            VALUE "ProductName", "MacDock"
+            VALUE "ProductName", "WIN DOCK"
             VALUE "ProductVersion", "3.2.0.0"
         END
     END

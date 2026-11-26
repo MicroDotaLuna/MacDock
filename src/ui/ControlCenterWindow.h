@@ -32,7 +32,6 @@ public:
         bool smartHideEnabled = false;
         bool nativeTaskbarHidden = false;
         bool darkMode = true;
-        bool windowTrafficLightsEnabled = true;
         bool dynamicIslandEnabled = true;
         bool desktopWidgetsEnabled = false;
     };
@@ -41,7 +40,6 @@ public:
         std::function<void()> onToggleStageManager;
         std::function<void()> onToggleSmartHide;
         std::function<void()> onToggleNativeTaskbar;
-        std::function<void()> onToggleTrafficLights;
         std::function<void()> onToggleDynamicIsland;
         std::function<void()> onToggleDesktopWidgets;
         std::function<void()> onToggleDesktopIcons;
@@ -89,7 +87,6 @@ private:
         MediaPlay,
         MediaNext,
         StageTile,
-        TrafficLightsOrb,
         DesktopIconsOrb,
         DarkModeTile,
         NightShiftTile,
@@ -113,6 +110,7 @@ private:
         SoundPresetMute,
         SoundPreset50,
         SoundPreset100,
+        SoundOutputRow,
     };
 
     struct HitZone {
@@ -164,6 +162,7 @@ private:
     WifiStateSnapshot m_wifi{};
     BluetoothStateSnapshot m_bt{};
     DisplayStateSnapshot m_display{};
+    std::vector<SystemAudio::OutputDevice> m_outputDevices;
     BatteryInfo m_battery{};
     MediaSnapshot m_mediaSnap{};
     float m_volume = 0.6f;

@@ -3,6 +3,7 @@
 #include "core/Log.h"
 #include "core/MathUtil.h"
 #include "core/StringUtil.h"
+#include "app/ThemeSchedule.h"
 #include "dock/DockWindow.h"
 #include "render/LiquidGlass.h"
 #include "resource.h"
@@ -10,6 +11,7 @@
 #include "shell/SystemAudio.h"
 #include "shell/SystemControl.h"
 #include "ui/MacAppIcons.h"
+#include "ui/WhiteSurIcons.h"
 
 #ifndef DWMWA_USE_HOSTBACKDROPBRUSH
 #define DWMWA_USE_HOSTBACKDROPBRUSH 17
@@ -17,8 +19,8 @@
 
 namespace {
 
-constexpr wchar_t kRenderClass[] = L"MacDockRenderWindow";
-constexpr wchar_t kInputClass[] = L"MacDockInputWindow";
+constexpr wchar_t kRenderClass[] = L"Windows DockRenderWindow";
+constexpr wchar_t kInputClass[] = L"Windows DockInputWindow";
 
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kRecycleMessage = WM_APP + 2;
@@ -30,6 +32,7 @@ constexpr UINT_PTR kTimerWindowSync = 1;
 constexpr UINT_PTR kTimerOcclusion = 2;
 constexpr UINT_PTR kTimerToastFetch = 3;
 constexpr UINT_PTR kTimerToastDispatch = 4;
+constexpr UINT_PTR kTimerThemeSchedule = 5;
 
 constexpr float kMusicCapsuleWidthDip = 212.0f;
 
@@ -74,7 +77,6 @@ constexpr int kGlobalCmdNotifCenter = 2013;
 constexpr int kGlobalCmdAddDockItem = 2014;
 constexpr int kGlobalCmdDynamicIsland = 2015;
 constexpr int kGlobalCmdSpotlight = 2016;
-constexpr int kGlobalCmdTrafficLights = 2017;
 constexpr int kGlobalCmdDesktopIcons = 2018;
 constexpr int kGlobalCmdRestoreRightMods = 2019;
 
@@ -136,7 +138,6 @@ bool WidgetsChanged(const std::vector<WidgetConfig>& a, const std::vector<Widget
 
 DockWindow::~DockWindow() {
     m_notificationFeed.ConfigureNativeToastSuppression(false, nullptr, 0);
-    m_trafficLights.Shutdown();
     m_hotkeys.ConfigureStageSwitcher(false, L"alt+tab");
     m_windowTracker.Stop();
     m_recycleBin.Unregister();
@@ -153,7 +154,7 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     m_hInst = hInst;
     m_config = config;
     m_onWake = std::move(onWake);
-    m_theme = Theme::Detect();
+    m_theme = BuildSharedTheme(Theme::Detect());
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -170,12 +171,12 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     m_renderHwnd = CreateWindowExW(
         WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW |
             WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-        kRenderClass, L"MacDock", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, hInst, this);
+        kRenderClass, L"WIN DOCK", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, hInst, this);
     if (!m_renderHwnd) winrt::throw_last_error();
 
     m_inputHwnd = CreateWindowExW(
         WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-        kInputClass, L"MacDockInput", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, hInst, this);
+        kInputClass, L"WIN DOCK Input", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, hInst, this);
     if (!m_inputHwnd) winrt::throw_last_error();
 
     const BOOL enableHostBackdrop = TRUE;
@@ -197,14 +198,6 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     m_tooltip.Initialize(m_comp, m_gfx, m_plate.HostBackdrop(), m_plate.BackdropSupported());
     m_contextMenu.Initialize(hInst, m_comp, m_gfx);
     m_genie.Initialize(hInst, m_comp, m_gfx, [this]() { Wake(); });
-
-    m_trafficLights.Initialize(hInst, [this](HWND targetHwnd) {
-        if (m_config.enableMinimizeAnim) {
-            MinimizeHwndToDockWithGenie(targetHwnd);
-        } else {
-            Launcher::MinimizeWindow(targetHwnd);
-        }
-    });
 
     m_preview.Initialize(hInst, m_comp, m_gfx, {
         [](HWND h) { Launcher::ActivateWindow(h); },
@@ -260,6 +253,8 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
         [this]() { ChooseAndAddDockItem(); },
         [this]() { ChoosePreferredMusicApp(); },
         [this]() { ResetPreferredMusicApp(); },
+        [this]() { ChooseTrayEntryIcon(); },
+        [this]() { ClearTrayEntryIcon(); },
         [this](HWND settingsHwnd) {
             if (m_config.enableMinimizeAnim) {
                 const int dstX = m_windowLeftPx + static_cast<int>(std::lround((m_layout.plateX + m_layout.plateWidth * 0.5f) * m_dpiScale));
@@ -301,12 +296,11 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     m_menuBar.Initialize(hInst, m_comp, m_gfx, m_contextMenu, {
         [this]() { m_settings.Show(m_config, m_theme, m_dpiScale); },
         [this](ControlPanelMode mode, int anchorX) { ToggleControlPanel(mode, anchorX); },
-        [this]() { ToggleNotificationCenter(); },
+        [this](int anchorRightPx) { ToggleNotificationCenter(anchorRightPx); },
         [this]() { ToggleSpotlight(); },
         [this]() { ToggleLaunchpad(); },
         [this]() { ToggleMissionControl(); },
         [this]() { ToggleStageManager(); },
-        [this]() { ToggleWindowTrafficLights(); },
         [this]() { ToggleDesktopIcons(); },
         [this]() { ToggleNativeTaskbarTemporary(); },
         [this](int ax, int ay) { ToggleTrayPopupAt(ax, ay, true); },
@@ -314,13 +308,11 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
         [this](const std::wstring& pinKey) { TogglePinTrayApp(pinKey); },
         [this]() { return m_taskbar.IsSystemTaskbarHidden(); },
         [this]() { return m_config.stageManagerEnabled; },
-        [this]() { return m_config.macWindowTrafficLights; },
         [this]() { return m_notificationFeed.UnreadCount(); },
         [this]() { return m_windowTracker.ForegroundWindow(); },
         [this]() {
             m_notificationFeed.ConfigureNativeToastSuppression(false, nullptr, 0);
-            m_trafficLights.Shutdown();
-            m_hotkeys.ConfigureStageSwitcher(false, L"alt+tab");
+                    m_hotkeys.ConfigureStageSwitcher(false, L"alt+tab");
             m_stageManager.RestoreAllManagedWindows();
             m_taskbar.RestoreAll();
             PostQuitMessage(0);
@@ -337,7 +329,6 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
             Wake();
         },
         [this]() { ToggleNativeTaskbarTemporary(); },
-        [this]() { ToggleWindowTrafficLights(); },
         [this]() { ToggleDynamicIsland(); },
         [this]() {
             m_config.desktopWidgetsEnabled = !m_config.desktopWidgetsEnabled;
@@ -350,7 +341,7 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
             ApplyTheme(dark ? Theme::Dark(m_theme.transparency) : Theme::Light(m_theme.transparency));
         },
         [this]() { OpenAssociatedMusicPlayer(); },
-        [this]() { m_settings.Show(m_config, m_theme, m_dpiScale, 2); },
+        [this]() { m_settings.Show(m_config, m_theme, m_dpiScale, 0); },
         [this]() { m_menuBar.RefreshStatus(); },
     });
 
@@ -374,7 +365,7 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
             m_desktopWidgets.SyncQuickNote(note);
         },
         [this]() {
-            m_notificationCenter.Show(m_config.quickNote, m_monitor, m_dpiScale, m_theme);
+            m_notificationCenter.Show(m_config.quickNote, m_monitor, m_dpiScale, m_theme, m_menuBar.RightPx());
         });
 
     m_desktopWidgets.Initialize(hInst, m_comp, m_gfx, m_weatherService, m_mediaSession, m_contextMenu, {
@@ -399,7 +390,7 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
             ApplySuiteModules();
             m_settings.SyncConfig(m_config);
         },
-        [this]() { m_settings.Show(m_config, m_theme, m_dpiScale, 3); },
+        [this]() { m_settings.Show(m_config, m_theme, m_dpiScale, 5); },
         [this](const std::wstring& note) {
             m_config.quickNote = note;
             m_config.Save();
@@ -436,6 +427,7 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     SyncRunningApps();
 
     SetTimer(m_renderHwnd, kTimerOcclusion, 260, nullptr);
+    SetTimer(m_renderHwnd, kTimerThemeSchedule, 20000, nullptr);
     CreateTrayIcon();
     Wake();
 }
@@ -543,7 +535,12 @@ void DockWindow::ApplyTaskbarMode() {
 
 void DockWindow::ApplySuiteModules() {
     m_menuBar.Configure(m_config.menuBarEnabled, m_config.menuBarReserveTop, m_monitor, m_dpiScale, m_theme,
-                        m_config.menuBarTrayCollapsed, m_config.pinnedTrayApps, m_config.menuBarWidthPercent);
+                        m_config.menuBarTrayCollapsed, m_config.pinnedTrayApps, m_config.menuBarWidthPercent,
+                        m_config.menuBarHeightDip, m_config.trayIconSize, m_config.trayIconCorner,
+                        m_config.trayCustomScale, m_config.trayCustomCorner);
+    m_menuBar.SetVolumeStep(m_config.menuBarVolumeStep);
+    m_menuBar.SetAutoHide(m_config.menuBarAutoHide);
+    m_menuBar.SetTrayCustomIcon(m_config.trayEntryCustomIcon);
     m_dynamicIsland.Configure(m_config.dynamicIslandEnabled, m_config.islandStyle,
                               m_config.islandNotifications, m_monitor, m_dpiScale, m_theme,
                               m_config.menuBarEnabled);
@@ -552,7 +549,6 @@ void DockWindow::ApplySuiteModules() {
                              m_config.menuBarEnabled);
     m_desktopWidgets.Configure(m_config.desktopWidgetsEnabled, m_config.widgets, m_config.weatherCity,
                                m_config.quickNote, m_monitor, m_dpiScale, m_theme);
-    m_trafficLights.SetEnabled(m_config.macWindowTrafficLights);
     m_notificationFeed.ConfigureNativeToastSuppression(m_config.suppressNativeToast, m_renderHwnd,
                                                        kToastInterceptedMessage);
 
@@ -561,6 +557,7 @@ void DockWindow::ApplySuiteModules() {
     m_hotkeys.SetHotkeysEnabled(m_config.enableGlobalHotkeys);
     m_hotkeys.SetHotCornersEnabled(m_config.enableHotCorners);
     m_hotkeys.ConfigureStageSwitcher(m_config.replaceAltTabWithStage, m_config.stageSwitcherHotkey);
+    m_trayPopup.SetIconStyle(m_config.trayIconSize, m_config.trayIconCorner);
 }
 
 void DockWindow::RebuildPlate() {
@@ -569,13 +566,13 @@ void DockWindow::RebuildPlate() {
     pm.vertical = (ori != DockOrientation::Bottom);
     pm.thickness = static_cast<int>(std::lround((m_config.iconSize + m_config.paddingY * 2.0f) * m_dpiScale));
     pm.radius = std::round(m_config.cornerRadius * m_dpiScale);
-    pm.blurSigma = m_config.blurRadius * m_dpiScale;
+    pm.blurSigma = m_theme.blurSigma;
     pm.shadowSigma = std::max(3.0f, 7.2f * m_dpiScale);
     pm.shadowOffsetY = std::round(3.0f * m_dpiScale);
     pm.hairline = std::max(1, static_cast<int>(std::lround(1.0f * m_dpiScale)));
     pm.maxLength = pm.vertical ? m_windowHeightPx : m_windowWidthPx;
     pm.stylePreset = m_config.dockTheme;
-    m_plate.Rebuild(pm, m_theme.WithGlassOpacity(m_config.glassOpacity));
+    m_plate.Rebuild(pm, m_theme);
     m_effects.SetIndicatorStyle(m_config.indicatorStyle);
 }
 
@@ -587,23 +584,31 @@ void DockWindow::ApplyLiveConfig(const DockConfig& updated, bool persist) {
                                    (updated.showRecycleBin != m_config.showRecycleBin) ||
                                    (updated.showDownloadsStack != m_config.showDownloadsStack) ||
                                    (updated.dockPosition != m_config.dockPosition) ||
-                                   (updated.useMacSystemIcons != m_config.useMacSystemIcons);
+                                   (updated.useMacSystemIcons != m_config.useMacSystemIcons) ||
+                                   (updated.useWhiteSurIcons != m_config.useWhiteSurIcons);
     const bool unpinnedChanged = (updated.showRunningUnpinned != m_config.showRunningUnpinned) ||
                                  (updated.enableMinimizeAnim != m_config.enableMinimizeAnim);
     const bool taskbarChanged = (updated.taskbarMode != m_config.taskbarMode);
     const bool hideChanged = (updated.smartHide != m_config.smartHide) ||
-                             (updated.hideOnFullscreen != m_config.hideOnFullscreen);
+                              (updated.menuBarSmartHide != m_config.menuBarSmartHide) ||
+                              (updated.hideOnFullscreen != m_config.hideOnFullscreen);
+    const bool previewChanged = (updated.enableWindowPreview != m_config.enableWindowPreview);
     const bool plateChanged = (std::fabs(updated.iconSize - m_config.iconSize) > 0.01f) ||
                               (std::fabs(updated.cornerRadius - m_config.cornerRadius) > 0.01f) ||
                               (std::fabs(updated.magnification - m_config.magnification) > 0.01f) ||
                               (std::fabs(updated.blurRadius - m_config.blurRadius) > 0.01f) ||
                               (std::fabs(updated.glassOpacity - m_config.glassOpacity) > 0.005f) ||
                               (updated.dockTheme != m_config.dockTheme) ||
+                              (updated.themeMode != m_config.themeMode) ||
+                              (updated.useCustomColor != m_config.useCustomColor) ||
+                              (updated.appearanceColor != m_config.appearanceColor) ||
                               (updated.indicatorStyle != m_config.indicatorStyle);
+    const bool themeScheduleChanged = (updated.themeScheduleEnabled != m_config.themeScheduleEnabled) ||
+                                      (updated.themeLightMinutes != m_config.themeLightMinutes) ||
+                                      (updated.themeDarkMinutes != m_config.themeDarkMinutes);
     const bool suiteChanged = (updated.stageManagerEnabled != m_config.stageManagerEnabled) ||
                               (updated.stageManagerAutoHide != m_config.stageManagerAutoHide) ||
                               (updated.stageManagerMaxGroups != m_config.stageManagerMaxGroups) ||
-                              (updated.macWindowTrafficLights != m_config.macWindowTrafficLights) ||
                               (updated.dynamicIslandEnabled != m_config.dynamicIslandEnabled) ||
                               (updated.islandStyle != m_config.islandStyle) ||
                               (updated.islandNotifications != m_config.islandNotifications) ||
@@ -615,6 +620,12 @@ void DockWindow::ApplyLiveConfig(const DockConfig& updated, bool persist) {
                               (updated.menuBarEnabled != m_config.menuBarEnabled) ||
                               (updated.menuBarReserveTop != m_config.menuBarReserveTop) ||
                               (std::fabs(updated.menuBarWidthPercent - m_config.menuBarWidthPercent) > 0.01f) ||
+                              (std::fabs(updated.menuBarHeightDip - m_config.menuBarHeightDip) > 0.01f) ||
+                              (std::fabs(updated.trayIconSize - m_config.trayIconSize) > 0.01f) ||
+                              (std::fabs(updated.trayIconCorner - m_config.trayIconCorner) > 0.01f) ||
+                              (std::fabs(updated.trayCustomScale - m_config.trayCustomScale) > 0.01f) ||
+                              (std::fabs(updated.trayCustomCorner - m_config.trayCustomCorner) > 0.01f) ||
+                              (updated.menuBarAutoHide != m_config.menuBarAutoHide) ||
                               (updated.desktopWidgetsEnabled != m_config.desktopWidgetsEnabled) ||
                               (updated.weatherCity != m_config.weatherCity) ||
                               WidgetsChanged(updated.widgets, m_config.widgets) ||
@@ -629,7 +640,12 @@ void DockWindow::ApplyLiveConfig(const DockConfig& updated, bool persist) {
     }
 
     m_config = updated;
+    if (themeScheduleChanged) {
+        m_lastScheduleTarget = -1;
+        ApplyScheduledTheme();
+    }
     if (plateChanged) {
+        ApplyTheme(Theme::Detect());
         UpdateMonitorMetrics(m_monitor);
         RebuildPlate();
         const int musicIdx = FindMusicIndex();
@@ -640,6 +656,10 @@ void DockWindow::ApplyLiveConfig(const DockConfig& updated, bool persist) {
     if (suiteChanged) ApplySuiteModules();
     if (unpinnedChanged) SyncRunningApps();
     if (hideChanged) CheckOcclusion();
+    if (previewChanged && !m_config.enableWindowPreview) {
+        m_preview.Hide();
+        m_previewShownIdx = -1;
+    }
     if (persist) m_config.Save();
     Wake();
 }
@@ -648,6 +668,13 @@ IconBitmap DockWindow::ExtractItemIcon(const DockItemConfig& cfg, int extractPx)
     if (!cfg.customIcon.empty()) {
         if (IconBitmap custom = IconExtractor::ExtractFileImage(cfg.customIcon, extractPx); !custom.Empty()) {
             return custom;
+        }
+    }
+    // WhiteSur 图标主题优先：命中常见第三方应用时替换系统原始图标
+    if (m_config.useWhiteSurIcons) {
+        const std::wstring exeName = std::filesystem::path(cfg.target).filename().wstring();
+        if (IconBitmap wsBmp = WhiteSurIcons::TryGet(exeName, extractPx); !wsBmp.Empty()) {
+            return wsBmp;
         }
     }
     if (m_config.useMacSystemIcons) {
@@ -742,94 +769,162 @@ void DockWindow::RenderBuiltinIconSurface(ItemEntry& item) {
     }
 
     m_comp.Draw(item.surface, sz, sz, [&](ID2D1DeviceContext* ctx) {
-        const float pad = 10.0f;
-        const float r = 34.0f;
-        const D2D1_ROUNDED_RECT outerRR =
-            D2D1::RoundedRect(D2D1::RectF(pad, pad, fSz - pad, fSz - pad), r, r);
-
         if (item.kind == DockSlotKind::Launchpad) {
-            // macOS Sequoia 启动台 3x3 缤纷水晶网格图标
-            const D2D1_GRADIENT_STOP bgStops[2] = {
-                {0.0f, D2D1::ColorF(0.20f, 0.24f, 0.34f, 0.98f)},
-                {1.0f, D2D1::ColorF(0.10f, 0.12f, 0.18f, 0.98f)},
-            };
-            winrt::com_ptr<ID2D1GradientStopCollection> col;
-            ctx->CreateGradientStopCollection(bgStops, 2, col.put());
-            winrt::com_ptr<ID2D1LinearGradientBrush> bg;
-            ctx->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, pad),
-                                                                               D2D1::Point2F(0, fSz - pad)),
-                                           col.get(), bg.put());
-            winrt::com_ptr<ID2D1SolidColorBrush> border;
-            ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.32f), border.put());
-            ctx->FillRoundedRectangle(outerRR, bg.get());
-            ctx->DrawRoundedRectangle(outerRR, border.get(), 2.5f);
-
-            static const D2D1_COLOR_F kColors[9] = {
-                D2D1::ColorF(1.0f, 0.36f, 0.38f, 1.0f), D2D1::ColorF(1.0f, 0.64f, 0.16f, 1.0f),
-                D2D1::ColorF(1.0f, 0.84f, 0.18f, 1.0f), D2D1::ColorF(0.24f, 0.84f, 0.44f, 1.0f),
-                D2D1::ColorF(0.12f, 0.72f, 0.96f, 1.0f), D2D1::ColorF(0.22f, 0.50f, 1.0f, 1.0f),
-                D2D1::ColorF(0.68f, 0.38f, 1.0f, 1.0f), D2D1::ColorF(0.98f, 0.32f, 0.68f, 1.0f),
-                D2D1::ColorF(0.86f, 0.90f, 0.96f, 1.0f),
-            };
-            const float cell = 28.0f;
-            const float gap = 11.0f;
-            const float total = cell * 3.0f + gap * 2.0f;
+            // Win11 任务栏原生开始图标：透明底 + 四格蓝色 Windows 标志
+            const float cell = 50.0f;
+            const float gap = 10.0f;
+            const float total = cell * 2.0f + gap;
             const float sx = (fSz - total) * 0.5f;
             const float sy = (fSz - total) * 0.5f;
-            for (int row = 0; row < 3; ++row) {
-                for (int c0 = 0; c0 < 3; ++c0) {
-                    winrt::com_ptr<ID2D1SolidColorBrush> tb;
-                    ctx->CreateSolidColorBrush(kColors[row * 3 + c0], tb.put());
-                    const float x = sx + c0 * (cell + gap);
-                    const float y = sy + row * (cell + gap);
+            const D2D1_COLOR_F kPaneColors[4] = {
+                D2D1::ColorF(0.07f, 0.55f, 0.87f, 1.0f),
+                D2D1::ColorF(0.04f, 0.49f, 0.82f, 1.0f),
+                D2D1::ColorF(0.02f, 0.42f, 0.75f, 1.0f),
+                D2D1::ColorF(0.03f, 0.45f, 0.79f, 1.0f),
+            };
+            winrt::com_ptr<ID2D1SolidColorBrush> paneShadow;
+            ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.15f, 0.35f, 0.22f), paneShadow.put());
+            for (int row = 0; row < 2; ++row) {
+                for (int col = 0; col < 2; ++col) {
+                    const float x = sx + static_cast<float>(col) * (cell + gap);
+                    const float y = sy + static_cast<float>(row) * (cell + gap);
                     ctx->FillRoundedRectangle(
-                        D2D1::RoundedRect(D2D1::RectF(x, y, x + cell, y + cell), 8.0f, 8.0f), tb.get());
+                        D2D1::RoundedRect(D2D1::RectF(x, y + 2.0f, x + cell, y + cell + 2.0f), 4.0f,
+                                         4.0f),
+                        paneShadow.get());
+                    winrt::com_ptr<ID2D1SolidColorBrush> pane;
+                    ctx->CreateSolidColorBrush(kPaneColors[row * 2 + col], pane.put());
+                    ctx->FillRoundedRectangle(
+                        D2D1::RoundedRect(D2D1::RectF(x, y, x + cell, y + cell), 4.0f, 4.0f),
+                        pane.get());
                 }
             }
         } else if (item.kind == DockSlotKind::Tray) {
-            winrt::com_ptr<ID2D1SolidColorBrush> bg, border, fg, greenB;
-            ctx->CreateSolidColorBrush(D2D1::ColorF(0.12f, 0.36f, 0.72f, 0.96f), bg.put());
-            ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.28f), border.put());
-            ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.96f), fg.put());
-            ctx->CreateSolidColorBrush(D2D1::ColorF(48 / 255.0f, 209 / 255.0f, 88 / 255.0f, 1.0f), greenB.put());
-            ctx->FillRoundedRectangle(outerRR, bg.get());
-            ctx->DrawRoundedRectangle(outerRR, border.get(), 2.5f);
-
-            const float sq = 32.0f;
-            const float gap = 14.0f;
-            const float sx = (fSz - (sq * 2.0f + gap)) * 0.5f;
-            const float sy = (fSz - (sq * 2.0f + gap)) * 0.5f;
-            for (int r0 = 0; r0 < 2; ++r0) {
-                for (int c0 = 0; c0 < 2; ++c0) {
-                    const float x = sx + c0 * (sq + gap);
-                    const float y = sy + r0 * (sq + gap);
-                    ctx->FillRoundedRectangle(
-                        D2D1::RoundedRect(D2D1::RectF(x, y, x + sq, y + sq), 9.0f, 9.0f),
-                        (r0 == 1 && c0 == 1) ? greenB.get() : fg.get());
-                }
+            // Windows 11 文件夹造型：蓝青渐变 + 顶部标签页 + 深色底沿
+            D2D1_GRADIENT_STOP stops[2]{};
+            stops[0] = {0.0f, D2D1::ColorF(0.30f, 0.76f, 0.90f, 1.0f)};
+            stops[1] = {1.0f, D2D1::ColorF(0.06f, 0.46f, 0.74f, 1.0f)};
+            winrt::com_ptr<ID2D1GradientStopCollection> stopColl;
+            ctx->CreateGradientStopCollection(stops, 2, stopColl.put());
+            winrt::com_ptr<ID2D1LinearGradientBrush> fill;
+            if (stopColl) {
+                ctx->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(40.0f, 30.0f),
+                                                        D2D1::Point2F(122.0f, 132.0f)),
+                    stopColl.get(), fill.put());
             }
+            winrt::com_ptr<ID2D1SolidColorBrush> baseB, tabB, fg, shadow, iconShadow;
+            ctx->CreateSolidColorBrush(D2D1::ColorF(0.04f, 0.32f, 0.55f, 0.26f), baseB.put());
+            ctx->CreateSolidColorBrush(D2D1::ColorF(0.08f, 0.49f, 0.75f, 1.0f), tabB.put());
+            ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.97f), fg.put());
+            ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.12f, 0.25f, 0.16f), shadow.put());
+            ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.25f, 0.45f, 0.28f), iconShadow.put());
+
+            ctx->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(28.0f, 47.0f, 136.0f, 137.0f), 20.0f, 20.0f),
+                shadow.get());
+            ctx->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(30.0f, 26.0f, 88.0f, 62.0f), 10.0f, 10.0f),
+                tabB.get());
+            const D2D1_ROUNDED_RECT folder =
+                D2D1::RoundedRect(D2D1::RectF(26.0f, 44.0f, 134.0f, 134.0f), 18.0f, 18.0f);
+            if (fill) ctx->FillRoundedRectangle(folder, fill.get());
+            ctx->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(26.0f, 108.0f, 134.0f, 134.0f), 18.0f, 18.0f),
+                baseB.get());
+
+            winrt::com_ptr<ID2D1Factory> factory;
+            ctx->GetFactory(factory.put());
+            winrt::com_ptr<ID2D1StrokeStyle> roundCap;
+            if (factory) {
+                factory->CreateStrokeStyle(
+                    D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                D2D1_CAP_STYLE_ROUND),
+                    nullptr, 0, roundCap.put());
+            }
+            const float sw = 5.0f;
+            const D2D1_ROUNDED_RECT trayRR =
+                D2D1::RoundedRect(D2D1::RectF(52.0f, 66.0f, 108.0f, 102.0f), 9.0f, 9.0f);
+            const D2D1_ROUNDED_RECT trayShadow =
+                D2D1::RoundedRect(D2D1::RectF(54.0f, 69.0f, 110.0f, 105.0f), 9.0f, 9.0f);
+            ctx->DrawRoundedRectangle(trayShadow, iconShadow.get(), sw, roundCap.get());
+            ctx->DrawRoundedRectangle(trayRR, fg.get(), sw, roundCap.get());
+            const D2D1_POINT_2F c1{66.0f, 92.0f};
+            const D2D1_POINT_2F c2{80.0f, 78.0f};
+            const D2D1_POINT_2F c3{94.0f, 92.0f};
+            ctx->DrawLine(D2D1::Point2F(c1.x + 2.0f, c1.y + 3.0f), D2D1::Point2F(c2.x + 2.0f, c2.y + 3.0f),
+                          iconShadow.get(), sw, roundCap.get());
+            ctx->DrawLine(D2D1::Point2F(c2.x + 2.0f, c2.y + 3.0f), D2D1::Point2F(c3.x + 2.0f, c3.y + 3.0f),
+                          iconShadow.get(), sw, roundCap.get());
+            ctx->DrawLine(c1, c2, fg.get(), sw, roundCap.get());
+            ctx->DrawLine(c2, c3, fg.get(), sw, roundCap.get());
         } else if (item.kind == DockSlotKind::Power) {
-            winrt::com_ptr<ID2D1SolidColorBrush> bg, border, redB;
-            ctx->CreateSolidColorBrush(D2D1::ColorF(0.16f, 0.14f, 0.18f, 0.96f), bg.put());
-            ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 0.36f, 0.32f, 0.45f), border.put());
-            ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 0.30f, 0.28f, 0.98f), redB.put());
-            ctx->FillRoundedRectangle(outerRR, bg.get());
-            ctx->DrawRoundedRectangle(outerRR, border.get(), 2.5f);
-
-            const float cx = fSz * 0.5f;
-            const float cy = fSz * 0.52f;
-            const float rad = 36.0f;
-            const int segs = 40;
-            const float a0 = -mathx::kPi * 0.25f;
-            const float a1 = mathx::kPi * 1.25f;
-            for (int i = 0; i < segs; ++i) {
-                const float t0 = a0 + (a1 - a0) * (static_cast<float>(i) / segs);
-                const float t1 = a0 + (a1 - a0) * (static_cast<float>(i + 1) / segs);
-                ctx->DrawLine(D2D1::Point2F(cx + std::cos(t0) * rad, cy + std::sin(t0) * rad),
-                              D2D1::Point2F(cx + std::cos(t1) * rad, cy + std::sin(t1) * rad), redB.get(),
-                              10.0f);
+            // Windows 11 文件夹造型：蓝青渐变 + 顶部标签页 + 深色底沿
+            D2D1_GRADIENT_STOP stops[2]{};
+            stops[0] = {0.0f, D2D1::ColorF(0.30f, 0.76f, 0.90f, 1.0f)};
+            stops[1] = {1.0f, D2D1::ColorF(0.06f, 0.46f, 0.74f, 1.0f)};
+            winrt::com_ptr<ID2D1GradientStopCollection> stopColl;
+            ctx->CreateGradientStopCollection(stops, 2, stopColl.put());
+            winrt::com_ptr<ID2D1LinearGradientBrush> fill;
+            if (stopColl) {
+                ctx->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(40.0f, 30.0f),
+                                                        D2D1::Point2F(122.0f, 132.0f)),
+                    stopColl.get(), fill.put());
             }
-            ctx->DrawLine(D2D1::Point2F(cx, cy - rad - 8.0f), D2D1::Point2F(cx, cy - 2.0f), redB.get(), 10.5f);
+            winrt::com_ptr<ID2D1SolidColorBrush> baseB, tabB, fg, shadow, iconShadow;
+            ctx->CreateSolidColorBrush(D2D1::ColorF(0.04f, 0.32f, 0.55f, 0.26f), baseB.put());
+            ctx->CreateSolidColorBrush(D2D1::ColorF(0.08f, 0.49f, 0.75f, 1.0f), tabB.put());
+            ctx->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.97f), fg.put());
+            ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.12f, 0.25f, 0.16f), shadow.put());
+            ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.25f, 0.45f, 0.28f), iconShadow.put());
+
+            ctx->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(28.0f, 47.0f, 136.0f, 137.0f), 20.0f, 20.0f),
+                shadow.get());
+            ctx->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(30.0f, 26.0f, 88.0f, 62.0f), 10.0f, 10.0f),
+                tabB.get());
+            const D2D1_ROUNDED_RECT folder =
+                D2D1::RoundedRect(D2D1::RectF(26.0f, 44.0f, 134.0f, 134.0f), 18.0f, 18.0f);
+            if (fill) ctx->FillRoundedRectangle(folder, fill.get());
+            ctx->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(26.0f, 108.0f, 134.0f, 134.0f), 18.0f, 18.0f),
+                baseB.get());
+
+            winrt::com_ptr<ID2D1Factory> factory;
+            ctx->GetFactory(factory.put());
+            winrt::com_ptr<ID2D1StrokeStyle> roundCap;
+            if (factory) {
+                factory->CreateStrokeStyle(
+                    D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                D2D1_CAP_STYLE_ROUND),
+                    nullptr, 0, roundCap.put());
+            }
+            const float cx = fSz * 0.5f;
+            const float cy = fSz * 0.53f;
+            const float rad = 22.0f;
+            const float sw = 5.0f;
+            const float gap = 0.42f;
+            const float a0 = -mathx::kPi * 0.5f + gap;
+            const float a1 = mathx::kPi * 1.5f - gap;
+            const int segs = 40;
+            D2D1_POINT_2F prevS = D2D1::Point2F(cx + std::cos(a0) * rad + 2.0f,
+                                                cy + std::sin(a0) * rad + 3.0f);
+            D2D1_POINT_2F prev = D2D1::Point2F(cx + std::cos(a0) * rad, cy + std::sin(a0) * rad);
+            for (int i = 1; i <= segs; ++i) {
+                const float t = a0 + (a1 - a0) * (static_cast<float>(i) / segs);
+                const D2D1_POINT_2F cur = D2D1::Point2F(cx + std::cos(t) * rad, cy + std::sin(t) * rad);
+                const D2D1_POINT_2F curS = D2D1::Point2F(cur.x + 2.0f, cur.y + 3.0f);
+                ctx->DrawLine(prevS, curS, iconShadow.get(), sw, roundCap.get());
+                ctx->DrawLine(prev, cur, fg.get(), sw, roundCap.get());
+                prev = cur;
+                prevS = curS;
+            }
+            ctx->DrawLine(D2D1::Point2F(cx + 2.0f, cy - rad - 1.0f), D2D1::Point2F(cx + 2.0f, cy + 1.0f),
+                          iconShadow.get(), sw, roundCap.get());
+            ctx->DrawLine(D2D1::Point2F(cx, cy - rad - 4.0f), D2D1::Point2F(cx, cy - 2.0f), fg.get(), sw,
+                          roundCap.get());
         }
     });
     item.brush.Surface(item.surface);
@@ -1076,7 +1171,7 @@ void DockWindow::RebuildVisuals() {
         m_items.push_back(std::move(entry));
     }
 
-    // 3. 右侧可自由拖动排序与编辑的功能模块（音乐、下载堆栈、系统托盘、电源中心、废纸篓）
+    // 3. 右侧可自由拖动排序与编辑的功能模块（音乐、下载堆栈、系统托盘、电源中心、回收站）
     auto loadModCustomIcon = [&](const std::wstring& modId) -> IconBitmap {
         auto it = m_config.moduleCustomIcons.find(modId);
         if (it != m_config.moduleCustomIcons.end() && !it->second.empty()) {
@@ -1122,19 +1217,31 @@ void DockWindow::RebuildVisuals() {
             }
         } else if (modId == L"tray" && m_config.showDockTray) {
             DockItemConfig trayCfg{L"系统托盘", L"macdock:tray", L"", L""};
-            auto tray = CreateIconEntry(DockSlotKind::Tray, trayCfg, loadModCustomIcon(L"tray"));
+            IconBitmap trayBmp = loadModCustomIcon(L"tray");
+            if (trayBmp.Empty()) {
+                trayBmp = IconExtractor::ExtractResource(L"%WINDIR%\\System32\\imageres.dll", 174, extractPx);
+            }
+            auto tray = CreateIconEntry(DockSlotKind::Tray, trayCfg, std::move(trayBmp));
             m_itemsLayer.Children().InsertAtTop(tray->visual);
             m_itemsLayer.Children().InsertAtTop(tray->indicatorVisual);
             m_items.push_back(std::move(tray));
         } else if (modId == L"power" && m_config.showDockPower) {
             DockItemConfig pwrCfg{L"电源中心", L"macdock:power", L"", L""};
-            auto pwr = CreateIconEntry(DockSlotKind::Power, pwrCfg, loadModCustomIcon(L"power"));
+            IconBitmap pwrBmp = loadModCustomIcon(L"power");
+            if (pwrBmp.Empty()) {
+                // Windows 11 Fluent 电源按钮：Segoe Fluent Icons U+E7E8 PowerButton
+                pwrBmp = IconExtractor::ExtractFluentGlyph(0xE7E8, extractPx);
+            }
+            if (pwrBmp.Empty()) {
+                pwrBmp = IconExtractor::ExtractResource(L"%WINDIR%\\System32\\shell32.dll", 27, extractPx);
+            }
+            auto pwr = CreateIconEntry(DockSlotKind::Power, pwrCfg, std::move(pwrBmp));
             m_itemsLayer.Children().InsertAtTop(pwr->visual);
             m_itemsLayer.Children().InsertAtTop(pwr->indicatorVisual);
             m_items.push_back(std::move(pwr));
         } else if (modId == L"trash" && m_config.showRecycleBin) {
             const bool hasTrash = m_recycleBin.HasItems();
-            DockItemConfig trashCfg{L"废纸篓", L"shell:RecycleBinFolder", L"", L""};
+            DockItemConfig trashCfg{L"回收站", L"shell:RecycleBinFolder", L"", L""};
             IconBitmap trashBmp = loadModCustomIcon(L"trash");
             if (trashBmp.Empty()) {
                 trashBmp = m_config.useMacSystemIcons
@@ -1239,7 +1346,6 @@ void DockWindow::SyncRunningApps() {
     const auto& tracked = m_windowTracker.Apps();
     m_menuBar.SetActiveAppName(m_windowTracker.ForegroundAppName());
     m_stageManager.UpdateApps(tracked);
-    m_trafficLights.RefreshForeground();
 
     if (m_config.enableMinimizeAnim) {
         if (HWND minHwnd = m_windowTracker.TakeLastMinimizedHwnd()) {
@@ -1286,26 +1392,27 @@ void DockWindow::SyncRunningApps() {
         matchPinned(*m_draggedItem);
     }
 
-    // 右侧未固定运行应用区（Recent）
+    // 运行中的未固定应用始终保留图标，确保窗口最小化后仍可从 Dock 恢复。
     std::unordered_map<std::wstring, const TrackedApp*> activeUnpinned;
     std::vector<const TrackedApp*> orderedUnpinned;
-    if (m_config.showRunningUnpinned) {
-        constexpr size_t kMaxRecent = 6;
-        for (size_t t = 0; t < tracked.size() && orderedUnpinned.size() < kMaxRecent; ++t) {
-            if (!claimed[t]) {
-                activeUnpinned.emplace(tracked[t].key, &tracked[t]);
-                orderedUnpinned.push_back(&tracked[t]);
-            }
+    constexpr size_t kMaxRecent = 6;
+    for (size_t t = 0; t < tracked.size() && orderedUnpinned.size() < kMaxRecent; ++t) {
+        if (!claimed[t]) {
+            activeUnpinned.emplace(tracked[t].key, &tracked[t]);
+            orderedUnpinned.push_back(&tracked[t]);
         }
     }
 
     std::unordered_set<std::wstring> existingKeys;
+    const ULONGLONG nowTick = GetTickCount64();
     for (size_t i = m_items.size(); i > 0; --i) {
         auto& item = m_items[i - 1];
         if (item->kind != DockSlotKind::Recent) continue;
 
         auto it = activeUnpinned.find(item->recentKey);
         if (it == activeUnpinned.end()) {
+            // 跟踪器偶尔漏掉托盘化/UWP 窗口时保留短暂宽限期，避免图标反复消失重建造成闪烁。
+            if (nowTick - item->lastSeenTick < 2500) continue;
             m_itemsLayer.Children().Remove(item->visual);
             m_itemsLayer.Children().Remove(item->indicatorVisual);
             m_items.erase(m_items.begin() + static_cast<ptrdiff_t>(i - 1));
@@ -1314,6 +1421,7 @@ void DockWindow::SyncRunningApps() {
             item->windows = it->second->windows;
             item->pids = it->second->pids;
             item->running = true;
+            item->lastSeenTick = nowTick;
             existingKeys.insert(item->recentKey);
         }
     }
@@ -1329,6 +1437,10 @@ void DockWindow::SyncRunningApps() {
         cfg.target = !app->aumid.empty() ? (L"shell:AppsFolder\\" + app->aumid) : app->exePath;
 
         IconBitmap bmp;
+        if (m_config.useWhiteSurIcons && !app->exePath.empty()) {
+            const std::wstring wsExe = std::filesystem::path(app->exePath).filename().wstring();
+            bmp = WhiteSurIcons::TryGet(wsExe, extractPx);
+        }
         if (m_config.useMacSystemIcons) {
             bmp = MacAppIcons::TryRenderForTarget(cfg.target, cfg.name, extractPx);
         }
@@ -1337,6 +1449,7 @@ void DockWindow::SyncRunningApps() {
         }
         auto entry = CreateIconEntry(DockSlotKind::Recent, cfg, std::move(bmp));
         entry->recentKey = app->key;
+        entry->lastSeenTick = nowTick;
         entry->identity = AppResolver::ResolveConfigTarget(cfg.target, cfg.name);
         entry->windows = app->windows;
         entry->pids = app->pids;
@@ -1395,6 +1508,10 @@ void DockWindow::SyncRunningApps() {
         cfg.name = L"已最小化：" + win->title;
         cfg.target = !app->aumid.empty() ? (L"shell:AppsFolder\\" + app->aumid) : app->exePath;
         IconBitmap bmp;
+        if (m_config.useWhiteSurIcons && !app->exePath.empty()) {
+            const std::wstring wsExe = std::filesystem::path(app->exePath).filename().wstring();
+            bmp = WhiteSurIcons::TryGet(wsExe, extractPx);
+        }
         if (m_config.useMacSystemIcons) {
             bmp = MacAppIcons::TryRenderForTarget(cfg.target, app->displayName, extractPx);
         }
@@ -1434,7 +1551,7 @@ void DockWindow::DispatchPendingNotifications() {
         if (m_dynamicIsland.TakesOverNotifications()) {
             m_dynamicIsland.ShowNotification(banner);
         } else if (m_config.showNotificationBanners) {
-            m_notificationCenter.ShowBanner(banner, m_monitor, m_dpiScale, m_theme);
+            m_notificationCenter.ShowBanner(banner, m_monitor, m_dpiScale, m_theme, m_menuBar.RightPx());
         }
         m_menuBar.RefreshStatus();
     }
@@ -1473,7 +1590,39 @@ void DockWindow::PollBackgroundFeeds() {
     DispatchPendingNotifications();
 }
 
+int DockWindow::ScheduledDarkTarget() const {
+    if (!m_config.themeScheduleEnabled) return -1;
+    const int light = mathx::Clamp(m_config.themeLightMinutes, 0, 1439);
+    const int dark = mathx::Clamp(m_config.themeDarkMinutes, 0, 1439);
+    if (light == dark) return -1;
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    const int now = static_cast<int>(st.wHour) * 60 + static_cast<int>(st.wMinute);
+    return ThemeSchedule::IsDarkAt(now, light, dark) ? 1 : 0;
+}
+
+void DockWindow::ApplyScheduledTheme() {
+    const int target = ScheduledDarkTarget();
+    if (target < 0) {
+        m_lastScheduleTarget = -1;
+        return;
+    }
+    if (target == m_lastScheduleTarget) return;
+    m_lastScheduleTarget = target;
+    SystemAudio::SetSystemDarkTheme(target == 1);
+}
+
 void DockWindow::CheckOcclusion() {
+    // 需求1: 顶部菜单栏“窗口靠近时智能隐藏”——检测是否有窗口压住顶部区域（独立于 Dock 遮挡逻辑）
+    if (m_config.menuBarEnabled && m_config.menuBarSmartHide) {
+        RECT barRect{m_menuBar.LeftPx(), m_monitorTopPx, m_menuBar.RightPx(),
+                     m_monitorTopPx + m_menuBar.HeightPx() + 2};  // +2px 让贴边的最大化窗口也算遮挡
+        const OcclusionState barState = FullscreenDetector::Detect(m_monitor, barRect);
+        m_menuBar.SetOccludedHide(barState.occluded);
+    } else {
+        m_menuBar.SetOccludedHide(false);
+    }
+
     if (!m_config.smartHide && !m_config.hideOnFullscreen) {
         if (m_occludedHide || m_fullscreenActive) {
             m_occludedHide = false;
@@ -1483,7 +1632,6 @@ void DockWindow::CheckOcclusion() {
         }
         return;
     }
-
     const int plateThick =
         static_cast<int>(std::ceil((m_config.iconSize + m_config.paddingY * 2.0f) * m_dpiScale));
     const int margin = static_cast<int>(std::ceil(m_config.bottomMargin * m_dpiScale));
@@ -1540,6 +1688,8 @@ void DockWindow::CheckMultiMonitorFollow() {
         Wake();
     }
 }
+
+
 
 void DockWindow::GetDockTargetScreenPointForHwnd(HWND hwnd, int& outScreenX, int& outScreenY) const {
     outScreenX = m_windowLeftPx +
@@ -1609,8 +1759,8 @@ void DockWindow::TriggerMinimizeTrailForHwnd(HWND hwnd) {
 }
 
 void DockWindow::UpdateWindowPreviewHover(int hoverIdx, float dt) {
-    if (!m_config.enableWindowPreview || m_dragPhase == DragPhase::Active || m_contextMenu.IsVisible() ||
-        m_stackPopup.IsVisible() || m_trayPopup.IsVisible()) {
+    if (!m_config.enableWindowPreview || m_dragPhase == DragPhase::Active || m_extDropActive ||
+        m_contextMenu.IsVisible() || m_stackPopup.IsVisible() || m_trayPopup.IsVisible()) {
         if (m_preview.IsVisible()) m_preview.Hide();
         m_previewCandidateIdx = -1;
         m_previewShownIdx = -1;
@@ -2027,6 +2177,29 @@ void DockWindow::ClearModuleCustomIcon(const std::wstring& moduleId) {
     }
 }
 
+void DockWindow::ChooseTrayEntryIcon() {
+    wchar_t fileBuf[MAX_PATH * 2]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = m_renderHwnd;
+    ofn.lpstrFilter = L"图标与图片 (*.png;*.ico;*.jpg;*.bmp)\0*.png;*.ico;*.jpg;*.jpeg;*.bmp\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = ARRAYSIZE(fileBuf);
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    ofn.lpstrTitle = L"选择托盘入口自定义图标";
+    if (!GetOpenFileNameW(&ofn)) return;
+    m_config.trayEntryCustomIcon = fileBuf;
+    m_config.Save();
+    ReloadConfig(m_config);
+}
+
+void DockWindow::ClearTrayEntryIcon() {
+    if (m_config.trayEntryCustomIcon.empty()) return;
+    m_config.trayEntryCustomIcon.clear();
+    m_config.Save();
+    ReloadConfig(m_config);
+}
+
 void DockWindow::RegisterExternalDropTarget() {
     if (!m_inputHwnd || m_dropTarget) return;
     DropCallbacks cbs;
@@ -2185,7 +2358,7 @@ void DockWindow::ChooseAndAddDockItem() {
         L"应用程序与快捷方式 (*.exe;*.lnk;*.url;*.bat)\0*.exe;*.lnk;*.url;*.bat\0所有文件 (*.*)\0*.*\0";
     ofn.lpstrFile = fileBuf;
     ofn.nMaxFile = ARRAYSIZE(fileBuf);
-    ofn.lpstrTitle = L"选择要添加到 MacDock 的应用或文件";
+    ofn.lpstrTitle = L"选择要添加到 WIN DOCK 的应用或文件";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (!GetOpenFileNameW(&ofn)) return;
 
@@ -2343,20 +2516,20 @@ void DockWindow::ShowPowerMenu(int anchorScreenX, int anchorScreenY) {
                 SystemAudio::SleepSystem();
                 break;
             case 3:
-                if (MessageBoxW(m_renderHwnd, L"确定要注销当前 Windows 登录账户吗？", L"MacDock 电源中心",
+                if (MessageBoxW(m_renderHwnd, L"确定要注销当前 Windows 登录账户吗？", L"WIN DOCK 电源中心",
                                 MB_YESNO | MB_ICONQUESTION) == IDYES) {
                     SystemAudio::SignOutUser();
                 }
                 break;
             case 4:
                 if (MessageBoxW(m_renderHwnd, L"确定要立即重新启动电脑吗？请先保存未保存的工作。",
-                                L"MacDock 电源中心", MB_YESNO | MB_ICONWARNING) == IDYES) {
+                                L"WIN DOCK 电源中心", MB_YESNO | MB_ICONWARNING) == IDYES) {
                     SystemAudio::RestartSystem();
                 }
                 break;
             case 5:
                 if (MessageBoxW(m_renderHwnd, L"确定要立即关闭电脑吗？请先保存未保存的工作。",
-                                L"MacDock 电源中心", MB_YESNO | MB_ICONWARNING) == IDYES) {
+                                L"WIN DOCK 电源中心", MB_YESNO | MB_ICONWARNING) == IDYES) {
                     SystemAudio::ShutdownSystem();
                 }
                 break;
@@ -2382,7 +2555,7 @@ void DockWindow::ShowItemContextMenu(size_t index, int anchorScreenX, int anchor
         m_contextMenu.Show(anchorScreenX, anchorScreenY, menu, m_theme, m_dpiScale, [this](int id) {
             if (id == kMenuCmdOpen) ToggleLaunchpad();
             else if (id == kGlobalCmdSpotlight) ToggleSpotlight();
-            else if (id == kGlobalCmdSettings) m_settings.Show(m_config, m_theme, m_dpiScale, 4);
+            else if (id == kGlobalCmdSettings) m_settings.Show(m_config, m_theme, m_dpiScale, 6);
         });
         return;
     }
@@ -2410,7 +2583,7 @@ void DockWindow::ShowItemContextMenu(size_t index, int anchorScreenX, int anchor
             else if (id == kMenuCmdMoveLeft) MoveRightModule(DockSlotKind::Music, -1);
             else if (id == kMenuCmdMoveRight) MoveRightModule(DockSlotKind::Music, 1);
             else if (id == kMenuCmdHideRightMod) SetRightModuleVisible(DockSlotKind::Music, false);
-            else if (id == kGlobalCmdSettings) m_settings.Show(m_config, m_theme, m_dpiScale, 0);
+            else if (id == kGlobalCmdSettings) m_settings.Show(m_config, m_theme, m_dpiScale, 1);
             m_mediaSession.RequestRefresh();
             RefreshMusicSlotIfChanged();
         });
@@ -2463,15 +2636,15 @@ void DockWindow::ShowItemContextMenu(size_t index, int anchorScreenX, int anchor
 
     if (item.kind == DockSlotKind::Trash) {
         const bool hasCustom = m_config.moduleCustomIcons.count(L"trash") > 0;
-        menu.push_back({kMenuCmdOpen, L"打开废纸篓", true, false, false, false});
-        menu.push_back({kMenuCmdEmptyTrash, L"倾倒废纸篓", m_recycleBin.HasItems(), false, true, false});
+        menu.push_back({kMenuCmdOpen, L"打开回收站", true, false, false, false});
+        menu.push_back({kMenuCmdEmptyTrash, L"清空回收站", m_recycleBin.HasItems(), false, true, false});
         menu.push_back(ContextMenuItem::Separator());
         menu.push_back({kMenuCmdMoveLeft, L"向左移动位置（或直接拖拽）", true, false, false, false});
         menu.push_back({kMenuCmdMoveRight, L"向右移动位置（或直接拖拽）", true, false, false, false});
         menu.push_back({kMenuCmdChooseModIcon, L"更改自定义图标…", true, false, false, false});
         if (hasCustom) menu.push_back({kMenuCmdResetModIcon, L"恢复默认图标", true, false, false, false});
         menu.push_back(ContextMenuItem::Separator());
-        menu.push_back({kMenuCmdHideRightMod, L"从程序坞隐藏废纸篓", true, false, true, false});
+        menu.push_back({kMenuCmdHideRightMod, L"从程序坞隐藏回收站", true, false, true, false});
 
         m_contextMenu.Show(anchorScreenX, anchorScreenY, menu, m_theme, m_dpiScale, [this](int id) {
             if (id == kMenuCmdOpen) Launcher::Launch(L"shell:RecycleBinFolder");
@@ -2634,7 +2807,7 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
                                 !m_config.showDockTray || !m_config.showDockPower ||
                                 !m_config.showRecycleBin;
     std::vector<ContextMenuItem> menu = {
-        {kGlobalCmdSettings, L"偏好设置… (MacDock v3.2)", true, false, false, false},
+        {kGlobalCmdSettings, L"偏好设置… (WIN DOCK)", true, false, false, false},
         {kGlobalCmdAddDockItem, L"+ 添加应用或文件到 Dock…", true, false, false, false},
         {kGlobalCmdWidgets, L"桌面小组件库 (8款)…", true, m_config.desktopWidgetsEnabled, false, false},
     };
@@ -2647,15 +2820,13 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
         {kGlobalCmdSpotlight, L"Spotlight 聚焦搜索与计算器", true, false, false, false},
         {kGlobalCmdDynamicIsland, L"顶部灵动岛 (胶囊 / 刘海屏)", true, m_config.dynamicIslandEnabled, false,
          false},
-        {kGlobalCmdTrafficLights, L"全局窗口左上角红黄绿按钮", true, m_config.macWindowTrafficLights, false,
-         false},
         {kGlobalCmdStageManager, L"3D 台前调度 (Stage Manager)", true, m_config.stageManagerEnabled, false,
          false},
         {kGlobalCmdMissionControl, L"调度中心 (Mission Control)", true, false, false, false},
-        {kGlobalCmdControlCenter, L"液态玻璃控制中心", true, false, false, false},
-        {kGlobalCmdNotifCenter, L"MacDock 通知中心", true, false, false, false},
+        {kGlobalCmdControlCenter, L"控制中心", true, false, false, false},
+        {kGlobalCmdNotifCenter, L"WIN DOCK 通知中心", true, false, false, false},
         {kGlobalCmdDesktopIcons, L"显示桌面图标", true, SystemControl::AreDesktopIconsVisible(), false, false},
-        {kGlobalCmdMenuBar, L"顶部 macOS 菜单栏", true, m_config.menuBarEnabled, false, false},
+        {kGlobalCmdMenuBar, L"顶部菜单栏", true, m_config.menuBarEnabled, false, false},
         ContextMenuItem::Separator(),
         {kGlobalCmdTaskbarKeep, L"任务栏：恢复并保留原生任务栏", true, mode == TaskbarMode::Keep, false, false},
         {kGlobalCmdTaskbarAppBar, L"任务栏：避让工作区 (AppBar)", true, mode == TaskbarMode::AppBar, false,
@@ -2665,7 +2836,7 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
         {kGlobalCmdSmartHide, L"Dock 智能自动隐藏", true, m_config.smartHide, false, false},
         ContextMenuItem::Separator(),
         {kGlobalCmdReload, L"重新加载配置", true, false, false, false},
-        {kGlobalCmdExit, L"退出 MacDock", true, false, true, false},
+        {kGlobalCmdExit, L"退出 WIN DOCK", true, false, true, false},
     });
 
     m_contextMenu.Show(anchorScreenX, anchorScreenY, menu, m_theme, m_dpiScale, [this](int id) {
@@ -2686,16 +2857,13 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
                 ReloadConfig(m_config);
                 break;
             case kGlobalCmdWidgets:
-                m_settings.Show(m_config, m_theme, m_dpiScale, 3);
+                m_settings.Show(m_config, m_theme, m_dpiScale, 5);
                 break;
             case kGlobalCmdDynamicIsland:
                 ToggleDynamicIsland();
                 break;
             case kGlobalCmdSpotlight:
                 ToggleSpotlight();
-                break;
-            case kGlobalCmdTrafficLights:
-                ToggleWindowTrafficLights();
                 break;
             case kGlobalCmdDesktopIcons:
                 ToggleDesktopIcons();
@@ -2751,8 +2919,7 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
                 break;
             case kGlobalCmdExit:
                 m_notificationFeed.ConfigureNativeToastSuppression(false, nullptr, 0);
-                m_trafficLights.Shutdown();
-                m_hotkeys.ConfigureStageSwitcher(false, L"alt+tab");
+                            m_hotkeys.ConfigureStageSwitcher(false, L"alt+tab");
                 m_stageManager.RestoreAllManagedWindows();
                 m_taskbar.RestoreAll();
                 PostQuitMessage(0);
@@ -2774,17 +2941,17 @@ void DockWindow::ToggleControlPanel(ControlPanelMode mode, int anchorScreenX) {
     st.smartHideEnabled = m_config.smartHide;
     st.nativeTaskbarHidden = m_taskbar.IsSystemTaskbarHidden();
     st.darkMode = m_theme.dark;
-    st.windowTrafficLightsEnabled = m_config.macWindowTrafficLights;
     st.dynamicIslandEnabled = m_config.dynamicIslandEnabled;
     st.desktopWidgetsEnabled = m_config.desktopWidgetsEnabled;
     m_controlCenter.ToggleMode(mode, m_monitor, m_dpiScale, m_theme, st, anchorScreenX);
 }
 
-void DockWindow::ToggleNotificationCenter() {
+void DockWindow::ToggleNotificationCenter(int anchorRightPx) {
     m_controlCenter.Hide();
     m_trayPopup.Hide();
     m_spotlight.Hide();
-    m_notificationCenter.Toggle(m_config.quickNote, m_monitor, m_dpiScale, m_theme);
+    if (anchorRightPx < 0) anchorRightPx = m_menuBar.RightPx();
+    m_notificationCenter.Toggle(m_config.quickNote, m_monitor, m_dpiScale, m_theme, anchorRightPx);
 }
 
 void DockWindow::ToggleLaunchpad() {
@@ -2817,13 +2984,6 @@ void DockWindow::ToggleStageManager() {
     SyncRunningApps();
     m_settings.SyncConfig(m_config);
     Wake();
-}
-
-void DockWindow::ToggleWindowTrafficLights() {
-    m_config.macWindowTrafficLights = !m_config.macWindowTrafficLights;
-    m_config.Save();
-    m_trafficLights.SetEnabled(m_config.macWindowTrafficLights);
-    m_settings.SyncConfig(m_config);
 }
 
 void DockWindow::ToggleDynamicIsland() {
@@ -2868,6 +3028,8 @@ void DockWindow::TogglePinTrayApp(const std::wstring& pinKey) {
     if (it != m_config.pinnedTrayApps.end()) {
         m_config.pinnedTrayApps.erase(it);
     } else {
+        // 需求5：可选择“单个驻留”——固定新项时替换掉旧的驻留项
+        if (m_config.menuBarSinglePinned) m_config.pinnedTrayApps.clear();
         m_config.pinnedTrayApps.push_back(pinKey);
     }
     m_config.Save();
@@ -2994,7 +3156,8 @@ bool DockWindow::Step(float dt) {
 
     const bool dockVisibleForHover = m_hideProgress.value < 0.25f;
     const bool insideIcons =
-        dockVisibleForHover && (m_dragPhase != DragPhase::Active) && !m_contextMenu.IsVisible() &&
+        dockVisibleForHover && (m_dragPhase != DragPhase::Active) && !m_extDropActive &&
+        !m_contextMenu.IsVisible() &&
         m_pointerInside && m_pointerDipY >= m_layout.interactiveTop - 16.0f &&
         m_pointerDipY <= m_layout.interactiveBottom + 16.0f &&
         m_pointerDipX >= m_layout.interactiveLeft - 16.0f &&
@@ -3226,14 +3389,15 @@ void DockWindow::SyncInputWindowBounds(const DockLayoutResult& layout) {
 }
 
 void DockWindow::ApplyTheme(const Theme& theme) {
-    m_theme = theme;
-    m_plate.ApplyTheme(m_theme.WithGlassOpacity(m_config.glassOpacity));
+    m_theme = BuildSharedTheme(theme);
+    m_plate.ApplyTheme(m_theme);
     m_effects.ApplyTheme(m_theme);
     m_tooltip.ApplyTheme(m_theme);
     m_musicPopup.ApplyTheme(m_theme);
     m_settings.ApplyTheme(m_theme);
     m_menuBar.ApplyTheme(m_theme);
     m_dynamicIsland.ApplyTheme(m_theme);
+    m_launchpad.ApplyTheme(m_theme);
     m_stageManager.ApplyTheme(m_theme);
     m_desktopWidgets.ApplyTheme(m_theme);
     const int musicIdx = FindMusicIndex();
@@ -3244,6 +3408,32 @@ void DockWindow::ApplyTheme(const Theme& theme) {
         }
     }
     Wake();
+}
+
+Theme DockWindow::BuildSharedTheme(Theme base) const {
+    Theme t = base;
+    if (m_config.themeMode == L"light") {
+        t = Theme::Light(t.transparency);
+    } else if (m_config.themeMode == L"dark") {
+        t = Theme::Dark(t.transparency);
+    }
+    if (m_config.useCustomColor) {
+        t = t.WithCustomColor(static_cast<uint8_t>((m_config.appearanceColor >> 16) & 0xFF),
+                              static_cast<uint8_t>((m_config.appearanceColor >> 8) & 0xFF),
+                              static_cast<uint8_t>(m_config.appearanceColor & 0xFF));
+    }
+    if (m_config.dockTheme == L"solid") {
+        t.transparency = false;
+    }
+    float opacity = m_config.glassOpacity;
+    float blur = m_config.blurRadius;
+    if (m_config.dockTheme == L"acrylic") {
+        opacity *= 0.60f;  // Acrylic：更通透，磨砂更强
+        blur += 12.0f;
+    }
+    t = t.WithGlassOpacity(opacity).WithBlur(blur);
+    t.cornerRadius = std::clamp(m_config.cornerRadius, 4.0f, 36.0f);
+    return t;
 }
 
 void DockWindow::Wake() {
@@ -3260,7 +3450,7 @@ void DockWindow::CreateTrayIcon() {
         m_hInst, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
         GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
     if (!m_trayIcon.hIcon) m_trayIcon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy_s(m_trayIcon.szTip, L"MacDock v3.2 (爱运动的Cc) - 双击打开偏好设置");
+    wcscpy_s(m_trayIcon.szTip, L"WIN DOCK (MicroDotaLuna) - 双击打开偏好设置");
     m_trayAdded = Shell_NotifyIconW(NIM_ADD, &m_trayIcon) != FALSE;
 }
 
@@ -3325,6 +3515,7 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             Wake();
             return 0;
         case WM_SETTINGCHANGE:
+        case WM_THEMECHANGED:
             ApplyTheme(Theme::Detect());
             return 0;
         case kRecycleMessage: {
@@ -3335,7 +3526,7 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             return 0;
         }
         case kWindowEventMessage:
-            SetTimer(hwnd, kTimerWindowSync, 45, nullptr);
+            SetTimer(hwnd, kTimerWindowSync, 120, nullptr);
             return 0;
         case kToastInterceptedMessage:
             // 已拦截并隐藏右下角原生 Toast，立即安排拉取最新通知并交由灵动岛或右上角菜单栏弹出
@@ -3361,6 +3552,8 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 CheckMultiMonitorFollow();
                 m_stageManager.CheckAutoHide();
                 m_hotkeys.PollHotCorners(m_monitor, 0.26f);
+            } else if (wParam == kTimerThemeSchedule) {
+                ApplyScheduledTheme();
             }
             return 0;
         case kTrayMessage:
@@ -3375,8 +3568,7 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         case WM_ENDSESSION:
             if (wParam) {
                 m_notificationFeed.ConfigureNativeToastSuppression(false, nullptr, 0);
-                m_trafficLights.Shutdown();
-                m_hotkeys.ConfigureStageSwitcher(false, L"alt+tab");
+                            m_hotkeys.ConfigureStageSwitcher(false, L"alt+tab");
                 m_stageManager.RestoreAllManagedWindows();
                 m_menuBar.Shutdown();
                 m_taskbar.RestoreAll();
@@ -3388,8 +3580,7 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             KillTimer(hwnd, kTimerToastFetch);
             KillTimer(hwnd, kTimerToastDispatch);
             m_notificationFeed.ConfigureNativeToastSuppression(false, nullptr, 0);
-            m_trafficLights.Shutdown();
-            m_hotkeys.ConfigureStageSwitcher(false, L"alt+tab");
+                    m_hotkeys.ConfigureStageSwitcher(false, L"alt+tab");
             m_windowTracker.Stop();
             m_recycleBin.Unregister();
             m_stageManager.RestoreAllManagedWindows();
@@ -3536,23 +3727,46 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                                               m_theme, m_dpiScale);
                         }
                     } else if (item.kind == DockSlotKind::Minimized) {
-                        Launcher::ActivateWindow(item.minimizedHwnd);
+                        HWND h = item.minimizedHwnd;
+                        if (h && IsWindow(h)) {
+                            ShowWindowAsync(h, SW_RESTORE);
+                            Launcher::ActivateWindow(h);
+                        } else {
+                            Launcher::Launch(item.config.target, item.config.args);
+                        }
                     } else if (!item.windows.empty()) {
                         std::vector<HWND> hwnds;
                         for (const auto& w : item.windows) {
                             if (w.hwnd && IsWindow(w.hwnd)) hwnds.push_back(w.hwnd);
                         }
-                        if (hwnds.size() == 1 && hwnds[0] == GetForegroundWindow() &&
-                            !IsIconic(hwnds[0]) && m_config.enableMinimizeAnim) {
-                            // 捕获真实画面并播放 macOS「咻」一下吸入该槽位的 Genie 神奇动画
-                            const auto& l = m_layout.items[hit];
-                            const int dstX =
-                                m_windowLeftPx + static_cast<int>(std::lround(l.centerX * m_dpiScale));
-                            const int dstY =
-                                m_windowTopPx + static_cast<int>(std::lround(l.centerY * m_dpiScale));
-                            if (!m_genie.MinimizeWindowWithGenie(hwnds[0], dstX, dstY, m_monitor)) {
-                                Launcher::MinimizeWindow(hwnds[0]);
+                        if (hwnds.empty()) {
+                            Launcher::Launch(item.config.target, item.config.args);
+                            m_dragPhase = DragPhase::None;
+                            m_pressedIndex = -1;
+                            Wake();
+                            return 0;
+                        }
+                        HWND foreground = GetForegroundWindow();
+                        HWND activeHwnd = nullptr;
+                        for (HWND w : hwnds) {
+                            if (w == foreground && !IsIconic(w)) {
+                                activeHwnd = w;
+                                break;
                             }
+                        }
+                        if (activeHwnd) {
+                            // 再点一次：活动窗口最小化；未启用动画时直接最小化。
+                            bool minimized = false;
+                            if (m_config.enableMinimizeAnim && static_cast<size_t>(hit) < m_layout.items.size()) {
+                                const auto& l = m_layout.items[hit];
+                                const int dstX =
+                                    m_windowLeftPx + static_cast<int>(std::lround(l.centerX * m_dpiScale));
+                                const int dstY =
+                                    m_windowTopPx + static_cast<int>(std::lround(l.centerY * m_dpiScale));
+                                minimized =
+                                    m_genie.MinimizeWindowWithGenie(activeHwnd, dstX, dstY, m_monitor);
+                            }
+                            if (!minimized) Launcher::MinimizeWindow(activeHwnd);
                         } else if (HWND minimized = Launcher::ActivateOrToggleApp(hwnds)) {
                             TriggerMinimizeTrailForSlot(static_cast<size_t>(hit), minimized);
                         }
@@ -3645,7 +3859,7 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 // 切换灵动岛形态: wParam=0 胶囊, wParam=1 刘海屏, wParam=2 模拟通知弹出
                 if (wParam == 2) {
                     SystemNotificationItem item;
-                    item.appName = L"MacDock 3.1";
+                    item.appName = L"WIN DOCK 3.2";
                     item.title = L"灵动岛独占系统通知";
                     item.body = L"已接管系统通知，右上角不再重复弹窗！";
                     m_dynamicIsland.ShowNotification(item);
@@ -3677,9 +3891,9 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 // 触发右上角液态玻璃通知横幅测试
                 SystemNotificationItem testItem;
                 testItem.appName = L"Antigravity";
-                testItem.title = L"MacDock v3.2 右上角通知已生效";
-                testItem.body = L"所有系统通知现已从右上角液态玻璃区域弹出，并屏蔽右下角原生弹窗。";
-                m_notificationCenter.ShowBanner(testItem, m_monitor, m_dpiScale, m_theme);
+                testItem.title = L"WIN DOCK 右上角通知已生效";
+                testItem.body = L"所有系统通知现已从右上角通知区域弹出，并屏蔽右下角原生弹窗。";
+                m_notificationCenter.ShowBanner(testItem, m_monitor, m_dpiScale, m_theme, m_menuBar.RightPx());
                 return 1;
             }
             if (lParam == 27) {

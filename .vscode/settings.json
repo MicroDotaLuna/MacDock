@@ -5,6 +5,7 @@
     "CMAKE_BUILD_TYPE": "Debug"
   },
   "cmake.sourceDirectory": "${workspaceFolder}",
+  "terminal.integrated.defaultProfile.windows": "PowerShell",
   "files.exclude": {
     "**/build": true,
     "**/dist": true

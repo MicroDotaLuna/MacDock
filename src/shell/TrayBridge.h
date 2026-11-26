@@ -32,8 +32,14 @@ std::vector<TrayIconEntry> EnumerateTrayIcons();
 // 枚举当前电脑全部正在后台运行的真实托盘应用（不受隐藏 Windows 原生任务栏影响），保留原始彩色图标。
 std::vector<BackgroundTrayApp> EnumerateBackgroundApps(size_t maxCount = 64);
 
-// 点击后台应用图标：优先唤起/切换到其主窗口，或重新拉起单实例托盘主界面（如 WorkBuddy / KeyBuddy）。
+// 点击后台应用图标：优先唤起/切换到其主窗口，或重新拉起单实例托盘主界面。
 bool ActivateOrLaunchBackgroundApp(const BackgroundTrayApp& app);
+
+// 枚举该进程的窗口并显示/置顶其主界面（支持“最小化到托盘”的隐藏主窗口）。
+bool ShowMainWindow(const BackgroundTrayApp& app);
+
+// 在真实系统托盘图标上模拟右键，弹出应用自己的原生菜单；托盘不可见时返回 false。
+bool ShowRealTrayContextMenu(const BackgroundTrayApp& app);
 
 // 触发指定托盘项（优先调用 UIA InvokePattern，失败则安全跳过）。
 bool InvokeTrayIcon(const std::wstring& name);

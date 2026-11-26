@@ -455,8 +455,9 @@ std::vector<BackgroundTrayApp> TrayBridge::EnumerateBackgroundApps(size_t maxCou
         const std::wstring trayName = matchTrayName(friendlyLower, stemLower);
         const bool inTray = !trayName.empty();
 
-        // 无任何“正在运行的应用”信号的服务型进程不展示
-        if (!hasWindow && !registered && !inTray) continue;
+        // 与 Windows 托盘指示器一致：仅展示真正驻留系统托盘的应用。
+        // 单纯“有窗口”的运行中程序不算（那属于 Dock 的运行中应用，不是托盘常驻）。
+        if (!registered && !inTray) continue;
 
         BackgroundTrayApp app;
         app.exePath = pi.exePath;
@@ -466,7 +467,7 @@ std::vector<BackgroundTrayApp> TrayBridge::EnumerateBackgroundApps(size_t maxCou
         app.mainHwnd = hasWindow ? hwIt->second : nullptr;
         app.name = CleanTrayFriendlyName(pi.exePath, app.tooltip);
 
-        const int score = (hasWindow ? 2 : 0) + (registered ? 1 : 0) + (inTray ? 1 : 0);
+        const int score = (registered ? 2 : 0) + (inTray ? 2 : 0) + (hasWindow ? 1 : 0);
         scored.push_back({std::move(app), score});
     }
 
@@ -522,18 +523,111 @@ bool TrayBridge::ActivateOrLaunchBackgroundApp(const BackgroundTrayApp& app) {
         return true;
     }
 
-    // 3. 若该 PID 拥有隐藏的有标题主窗口（典型托盘最小化到后台模式），唤醒显示并置顶
-    if (app.mainHwnd && IsWindow(app.mainHwnd)) {
-        ShowWindowAsync(app.mainHwnd, SW_RESTORE);
-        ShowWindowAsync(app.mainHwnd, SW_SHOW);
-        return Launcher::ActivateWindow(app.mainHwnd);
-    }
+    // 3. 若该 PID 拥有隐藏/最小化的主窗口（典型托盘最小化到后台模式），唤醒显示并置顶
+    if (ShowMainWindow(app)) return true;
 
     // 4. 重新拉起单实例可执行文件（如 WorkBuddy / KeyBuddy / 微信 / Clash Verge 会自动唤醒主界面）
     if (!app.exePath.empty()) {
         return Launcher::Launch(app.exePath);
     }
     return false;
+}
+
+bool TrayBridge::ShowMainWindow(const BackgroundTrayApp& app) {
+    if (app.pid == 0) return false;
+    struct Search {
+        DWORD pid = 0;
+        HWND best = nullptr;
+        int score = -1;
+    } search;
+    search.pid = app.pid;
+
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* s = reinterpret_cast<Search*>(lp);
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (pid != s->pid || !IsWindow(hwnd)) return TRUE;
+            const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if ((ex & WS_EX_TOOLWINDOW) != 0) return TRUE;
+            wchar_t title[256]{};
+            InternalGetWindowText(hwnd, title, ARRAYSIZE(title));
+            if (!title[0]) return TRUE;
+            int score = 0;
+            if (GetWindow(hwnd, GW_OWNER) == nullptr) score += 2;
+            if (IsWindowVisible(hwnd)) score += 2;
+            if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) != 0) score += 1;
+            if (score > s->score) {
+                s->best = hwnd;
+                s->score = score;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&search));
+
+    if (!search.best) return false;
+    if (IsIconic(search.best)) ShowWindowAsync(search.best, SW_RESTORE);
+    ShowWindowAsync(search.best, SW_SHOW);
+    return Launcher::ActivateWindow(search.best);
+}
+
+namespace {
+bool TrayNameMatches(const std::wstring& a, const std::wstring& b) {
+    if (a.empty() || b.empty()) return false;
+    return a == b || a.find(b) != std::wstring::npos || b.find(a) != std::wstring::npos;
+}
+}  // namespace
+
+bool TrayBridge::ShowRealTrayContextMenu(const BackgroundTrayApp& app) {
+    const auto icons = EnumerateTrayIcons();
+    if (icons.empty()) return false;
+
+    const std::wstring appName = AppResolver::NormalizeLower(app.name);
+    const std::wstring appTip = AppResolver::NormalizeLower(app.tooltip);
+    const std::wstring appExe =
+        AppResolver::NormalizeLower(std::filesystem::path(app.exePath).filename().wstring());
+
+    const TrayIconEntry* best = nullptr;
+    int bestScore = 0;
+    for (const auto& icon : icons) {
+        int score = 0;
+        const std::wstring name = AppResolver::NormalizeLower(icon.name);
+        const std::wstring aid = AppResolver::NormalizeLower(icon.automationId);
+        if (TrayNameMatches(name, appName) || TrayNameMatches(name, appTip)) score += 3;
+        if (!appExe.empty() && aid.find(appExe) != std::wstring::npos) score += 4;
+        if (!app.tooltip.empty() && TrayNameMatches(name, appTip)) score += 2;
+        if (score > bestScore) {
+            bestScore = score;
+            best = &icon;
+        }
+    }
+    if (!best || bestScore <= 0) return false;
+
+    const RECT rc = best->bounds;
+    if (rc.right <= rc.left || rc.bottom <= rc.top) return false;
+    const POINT pt{(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2};
+    if (!MonitorFromPoint(pt, MONITOR_DEFAULTTONULL)) return false;
+
+    // 仅当原生任务栏/溢出面板真实可见时才模拟点击，避免点到桌面或隐藏窗口
+    bool overTray = false;
+    for (const wchar_t* cls : {L"Shell_TrayWnd", L"NotifyIconOverflowWindow"}) {
+        HWND wnd = FindWindowW(cls, nullptr);
+        if (!wnd || !IsWindowVisible(wnd)) continue;
+        RECT wr{};
+        if (GetWindowRect(wnd, &wr) && PtInRect(&wr, pt)) {
+            overTray = true;
+            break;
+        }
+    }
+    if (!overTray) return false;
+
+    SetCursorPos(pt.x, pt.y);
+    INPUT input[2]{};
+    input[0].type = INPUT_MOUSE;
+    input[0].mi.dwFlags = MOUSEEVENTF_RIGHTDOWN;
+    input[1].type = INPUT_MOUSE;
+    input[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
+    return SendInput(2, input, sizeof(INPUT)) == 2;
 }
 
 std::vector<TrayIconEntry> TrayBridge::EnumerateTrayIcons() {

@@ -37,7 +37,7 @@
     pinnedIds: ["finder", "terminal", "notes", "music", "settings"],
     notifications: [
       { id: 1, app: "MacDock 3.1", time: "刚刚", title: "灵动岛与液态玻璃已就绪", body: "开启灵动岛独占通知后，通知仅从灵动岛弹出，右上角绝不重复弹窗。" },
-      { id: 2, app: "微信", time: "2 分钟前", title: "爱运动的Cc", body: "晚上 8 点一起夜跑 5 公里，配速 530 走起！" }
+      { id: 2, app: "微信", time: "2 分钟前", title: "MicroDotaLuna", body: "晚上 8 点一起夜跑 5 公里，配速 530 走起！" }
     ]
   };
 
@@ -211,7 +211,7 @@
 
     if (k === "cc") {
       popover.innerHTML = `
-        <div class="pop-head"><span class="pop-title">液态玻璃控制中心 (v3.1)</span><span style="font-size:11px;opacity:.65">Liquid Glass</span></div>
+        <div class="pop-head"><span class="pop-title">Fluent 控制中心 (v3.1)</span><span style="font-size:11px;opacity:.65">Liquid Glass</span></div>
         <div class="pop-card">
           <div class="pop-row" data-action="open-wifi">
             <div class="pop-row-left"><span class="circle-ic ${state.wifiOn ? "on" : ""}">W</span><div><div style="font-weight:600">Wi-Fi</div><div style="font-size:11px;opacity:.68">${state.wifiOn ? state.wifiSsid : "已关闭"}</div></div></div><span>›</span>
@@ -301,7 +301,7 @@
 
     if (k === "power") {
       popover.innerHTML = `
-        <div class="pop-head"><span class="pop-title">电源中心 · 爱运动的Cc</span></div>
+        <div class="pop-head"><span class="pop-title">电源中心 · MicroDotaLuna</span></div>
         <div class="pop-card">
           <div class="pop-row" data-pop="power-msg"><span>🔒 锁定屏幕</span><span style="opacity:.6">Win+L</span></div>
           <div class="pop-row" data-pop="power-msg"><span>🌙 睡眠</span><span style="opacity:.6">低功耗</span></div>

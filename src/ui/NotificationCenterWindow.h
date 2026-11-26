@@ -29,14 +29,14 @@ public:
 
     void Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsDevice& gfx, NotificationFeed& feed,
                     NoteChangedCallback onNoteChanged, BannerClickCallback onBannerClicked);
-    void Toggle(const std::wstring& quickNote, HMONITOR monitor, float dpiScale, const Theme& theme);
-    void Show(const std::wstring& quickNote, HMONITOR monitor, float dpiScale, const Theme& theme);
+    void Toggle(const std::wstring& quickNote, HMONITOR monitor, float dpiScale, const Theme& theme, int anchorRightPx = -1);
+    void Show(const std::wstring& quickNote, HMONITOR monitor, float dpiScale, const Theme& theme, int anchorRightPx = -1);
     void SyncQuickNote(const std::wstring& quickNote);
     void Hide();
     bool IsVisible() const { return m_visible; }
 
     // 弹出 MacDock 自有右上角毛玻璃实时通知横幅（4.8 秒后自动淡出，点击可直达通知中心）。
-    void ShowBanner(const SystemNotificationItem& item, HMONITOR monitor, float dpiScale, const Theme& theme);
+    void ShowBanner(const SystemNotificationItem& item, HMONITOR monitor, float dpiScale, const Theme& theme, int anchorRightPx = -1);
     void HideBanner();
 
 private:

@@ -42,7 +42,6 @@
 #include "ui/NotificationCenterWindow.h"
 #include "ui/SettingsWindow.h"
 #include "ui/SpotlightWindow.h"
-#include "ui/WindowTrafficLights.h"
 
 class DockWindow {
 public:
@@ -69,6 +68,7 @@ private:
         DockItemConfig config;
         ResolvedAppIdentity identity;
         std::wstring recentKey;
+        uint64_t lastSeenTick = 0;
         HWND minimizedHwnd = nullptr;
         std::vector<TrackedWindow> windows;
         std::vector<DWORD> pids;
@@ -121,9 +121,12 @@ private:
     void CheckMultiMonitorFollow();
     void PollBackgroundFeeds();
     void DispatchPendingNotifications();
+    void ApplyScheduledTheme();
+    int ScheduledDarkTarget() const;
     void ApplyLayout(const DockLayoutResult& layout);
     void SyncInputWindowBounds(const DockLayoutResult& layout);
     void ApplyTheme(const Theme& theme);
+    Theme BuildSharedTheme(Theme base) const;
     void Wake();
 
     // 悬停预览 & 音乐悬停控台 & 神奇最小化吸入动画
@@ -146,6 +149,8 @@ private:
     void ChooseDownloadsStackFolder();
     void ChooseModuleCustomIcon(const std::wstring& moduleId);
     void ClearModuleCustomIcon(const std::wstring& moduleId);
+    void ChooseTrayEntryIcon();
+    void ClearTrayEntryIcon();
     size_t FirstPinnedIndex() const;
     size_t PinnedCount() const;
     int FindRightAnchorIndex() const;
@@ -178,12 +183,11 @@ private:
     // 配套 macOS 套件模块切换
     void ToggleControlCenter();
     void ToggleControlPanel(ControlPanelMode mode, int anchorScreenX = -1);
-    void ToggleNotificationCenter();
+    void ToggleNotificationCenter(int anchorRightPx = -1);
     void ToggleLaunchpad();
     void ToggleSpotlight();
     void ToggleMissionControl();
     void ToggleStageManager();
-    void ToggleWindowTrafficLights();
     void ToggleDynamicIsland();
     void ToggleDesktopIcons();
     void ToggleTrayPopupAtSlot();
@@ -232,7 +236,6 @@ private:
     DynamicIslandWindow m_dynamicIsland;
     SpotlightWindow m_spotlight;
     GenieMinimizeOverlay m_genie;
-    WindowTrafficLights m_trafficLights;
     ControlCenterWindow m_controlCenter;
     MissionControlWindow m_missionControl;
     LaunchpadWindow m_launchpad;
@@ -301,6 +304,7 @@ private:
     bool m_draggingRightModule = false;
     bool m_layoutStructureChanged = false;
     int m_lastRaisedHoverIdx = -1;
+    int m_lastScheduleTarget = -1;
     Spring m_insertGapWidth{0.0f, 0.0f, 0.0f};
     Spring m_dragOpacity{1.0f, 0.0f, 1.0f};
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -20,7 +21,7 @@ struct WidgetConfig {
 };
 
 struct DockConfig {
-    int configVersion = 4;
+    int configVersion = 5;
 
     // ---- Dock 外观、美化主题与缩放 ----
     float iconSize = 48.0f;           // 基础图标尺寸（DIP）
@@ -30,18 +31,30 @@ struct DockConfig {
     float paddingX = 12.0f;           // 底托左右内边距（DIP）
     float paddingY = 7.0f;            // 底托上下内边距（DIP）
     float bottomMargin = 10.0f;       // 距屏幕边缘距离（DIP）
-    float cornerRadius = 17.0f;       // 底托圆角（DIP）
-    float blurRadius = 28.0f;         // 毛玻璃高斯模糊半径（DIP）
-    float glassOpacity = 0.34f;       // 毛玻璃着底透明度（0.15 ~ 0.90）
+    float cornerRadius = 10.0f;       // 底托圆角（DIP）
+    float blurRadius = 20.0f;         // 毛玻璃高斯模糊半径（DIP）
+    float glassOpacity = 0.55f;       // 毛玻璃着底透明度（0.15 ~ 0.90）
     float springResponse = 0.20f;     // 弹簧响应周期（秒）
     float springDamping = 0.82f;      // 弹簧阻尼比
     float separatorWidth = 14.0f;     // 分割线占位宽度（DIP）
     float tooltipDelayMs = 110.0f;    // 悬停气泡弹出延迟（毫秒）
     float hideRevealDelayMs = 120.0f; // 智能隐藏触底唤出延迟（毫秒）
 
-    std::wstring dockTheme = L"sequoia_glass";  // "sequoia_glass" | "obsidian_noir" | "pearl_frost" | "aurora_neon" | "minimal_float"
+    std::wstring dockTheme = L"mica";  // "mica" | "acrylic" | "solid"
+    std::wstring themeMode = L"auto";  // "auto" | "light" | "dark"
+    bool useCustomColor = false;       // 使用自定义外观底色（否则跟随明暗主题的中性色）
+    uint32_t appearanceColor = 0xE6E6EC;  // 自定义外观底色（0xRRGGBB）
     std::wstring indicatorStyle = L"dot";       // "dot" | "pill" | "none"
-    bool useMacSystemIcons = true;              // 将 Windows 系统内置图标自动替换为 1:1 macOS 原生高清图标
+    bool useMacSystemIcons = false;              // 使用 Windows 原生图标（默认）
+    bool useWhiteSurIcons = false;               // 关闭第三方 WhiteSur 图标主题
+    float trayIconSize = 18.0f;             // 后台托盘/菜单栏应用图标尺寸（DIP，12~28）
+    float trayIconCorner = 4.0f;            // 后台托盘应用图标圆角（DIP，0=方形，0~10）
+    std::wstring trayEntryCustomIcon;       // 托盘入口自定义图标路径（空则用内置 2x2 矢量方块）
+    float trayCustomScale = 1.0f;           // 自定义托盘图标缩放（0.4~2.0，作用于基础尺寸）
+    float trayCustomCorner = 4.0f;          // 自定义托盘图标圆角（0~16 DIP）
+    bool themeScheduleEnabled = false;      // 按自定义时间自动切换系统明暗主题
+    int themeLightMinutes = 7 * 60;         // 切换为浅色主题的时刻（当天分钟数，0~1439）
+    int themeDarkMinutes = 19 * 60;         // 切换为深色主题的时刻（当天分钟数，0~1439）
 
     // ---- Dock 位置与任务栏联动 ----
     std::wstring dockPosition = L"bottom";  // "bottom" | "left" | "right"
@@ -74,8 +87,7 @@ struct DockConfig {
     std::wstring islandStyle = L"capsule";   // "capsule" (灵动胶囊) | "notch" (MacBook 刘海屏)
     bool islandNotifications = false;        // 开启后系统通知仅从灵动岛弹出；默认关闭以从右上角任务栏弹出
 
-    // ---- 台前调度（Stage Manager）、窗口红黄绿控制与 Alt+Tab 替代 ----
-    bool macWindowTrafficLights = true;     // 为系统与应用窗口启用左上角 macOS 红黄绿按钮并隐藏右侧原生 - □ ×
+    // ---- 台前调度（Stage Manager）与 Alt+Tab 替代 ----
     bool stageManagerEnabled = false;       // 台前调度左侧缩略图条
     bool stageManagerAutoHide = true;       // 台前调度贴边/最大化自动隐藏
     int stageManagerMaxGroups = 5;          // 台前调度左侧最多显示应用组数（3 ~ 7）
@@ -86,8 +98,13 @@ struct DockConfig {
     bool menuBarEnabled = true;             // 顶部 macOS 毛玻璃菜单栏（展示当前账户头像与原色后台应用图标）
     bool menuBarReserveTop = false;         // 菜单栏通过 AppBar 预留顶部 28px 工作区
     float menuBarWidthPercent = 100.0f;     // 菜单栏宽度占屏幕宽度百分比（40~100，100 为全宽，缩小后居中显示）
+    float menuBarHeightDip = 28.0f;         // 菜单栏厚度/高度（DIP，22~64）
+    bool menuBarAutoHide = false;          // 顶部菜单栏智能隐藏（鼠标离开后自动收起，移回顶部唤出）
+    bool menuBarSmartHide = false;          // 窗口靠近/遮挡顶部时智能隐藏顶部菜单栏
     bool menuBarTrayCollapsed = false;      // 顶部菜单栏后台应用收缩状态（收缩时仅展示固定项）
     std::vector<std::wstring> pinnedTrayApps;  // 固定在顶部菜单栏的后台应用标识（小写 exe 文件名或规范路径）
+    bool menuBarSinglePinned = false;       // 顶部菜单栏仅允许单个后台应用驻留（开启时固定新项会替换旧项）
+    float menuBarVolumeStep = 0.04f;        // 鼠标滚轮在音量图标上的音量步进（0.01 ~ 0.20）
     bool showNotificationBanners = true;    // MacDock 自有右上角液态玻璃通知横幅弹窗
     bool suppressNativeToast = true;        // 拦截并隐藏 Windows 原生右下角通知弹窗，统一由 MacDock 接管
 

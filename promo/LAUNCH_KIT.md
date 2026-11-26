@@ -1,9 +1,9 @@
-# MacDock v3.2.0 全平台开源宣传与发布素材包（爱运动的Cc）
+# MacDock v3.2.0 全平台开源宣传与发布素材包（MicroDotaLuna）
 
 > 官方网站：[https://macdock-win.pages.dev](https://macdock-win.pages.dev)  
 > 宣传视频：[MacDock-v3.2-Promo-16x9.mp4](MacDock-v3.2-Promo-16x9.mp4)（横屏 60fps） / [MacDock-v3.2-Shorts-9x16.mp4](MacDock-v3.2-Shorts-9x16.mp4)（竖屏 60fps）  
 > 高清展示图：`docs/images/`（8 张 1080p 精选图）  
-> 开源协议：MIT License · 开发者与署名：**爱运动的Cc**
+> 开源协议：MIT License · 开发者与署名：**MicroDotaLuna**
 
 ---
 
@@ -44,7 +44,7 @@
 - **标题**：`[开源免费 · Windows] MacDock v3.2 — 纯原生 C++20 打造、仅 1.5MB 零占用的 iOS 26 液态玻璃 macOS 桌面套件`
 - **标签**：`Windows` `开源软件` `桌面美化` `Dock` `效率工具`
 - **正文**：
-  > 大家好，我是独立开发者 **爱运动的Cc**。受够了市面上动辄上百 MB 的 Electron 桌面美化工具和改系统底层的风险，我用纯原生 **C++20 + Direct3D 11 + Direct2D 1.1 + Windows.UI.Composition** 从零写了一套 Windows 下的 macOS 桌面体验套件 **MacDock**，现以 MIT 协议完整开源并免费提供安装包与绿色便携版！
+  > 大家好，我是独立开发者 **MicroDotaLuna**。受够了市面上动辄上百 MB 的 Electron 桌面美化工具和改系统底层的风险，我用纯原生 **C++20 + Direct3D 11 + Direct2D 1.1 + Windows.UI.Composition** 从零写了一套 Windows 下的 macOS 桌面体验套件 **MacDock**，现以 MIT 协议完整开源并免费提供安装包与绿色便携版！
   >
   > **核心硬指标：**
   > - 体积仅 **1.48 MB**，静态 CRT 编译，零外部 DLL 依赖
@@ -58,8 +58,8 @@
   > 4. **无边框 3D 台前调度 + VSync 神奇漏斗最小化** + **8 款交互桌面小组件**（含桌面直接打字便签、黑胶歌词、番茄钟）+ **拼音首字母秒搜启动台 & Spotlight 计算器**。
   >
   > 🌐 官网（含 60fps 宣传片 & 在线交互预览）：https://macdock-win.pages.dev  
-  > 💻 GitHub 开源地址：https://github.com/wanghcongcong-lulu/MacDock  
-  > 📦 最新 Release 下载：https://github.com/wanghcongcong-lulu/MacDock/releases/latest
+  > 💻 GitHub 开源地址：https://github.com/MicroDotaLuna/MacDock
+  > 📦 最新 Release 下载：https://github.com/MicroDotaLuna/MacDock/releases/latest
 
 ---
 
@@ -73,10 +73,10 @@
   > - **零依赖轻量化**：`/MT` 静态编译，`MacDock.exe` 核心约 1.5MB，静止完全休眠 0% CPU；
   > - **高刷物理动效**：固定步长弹簧模型，60–240Hz 手感统一，实现了 56+ 层 VSync 神奇漏斗最小化（Genie Effect）与无边框 3D 透视台前调度；
   > - **实用性不妥协**：隐藏原生任务栏后，顶部菜单栏可完整枚举原色后台托盘并支持一键收缩/固定；支持胶囊与刘海屏双形态灵动岛、网易云双引擎实时歌词、右上角通知接管、8 款桌面组件与拼音秒搜启动台；
-  > - **无损还原**：可选全局窗口左上角红黄绿按钮，退出时 100% 恢复原窗口样式与任务栏。
+  > - **无损还原**：隐藏任务栏、台前调度窗口与色温在关闭开关或退出时 100% 恢复系统原貌。
   >
   > 在线演示与 60fps 宣传片：https://macdock-win.pages.dev  
-  > GitHub 开源仓库：https://github.com/wanghcongcong-lulu/MacDock  
+  > GitHub 开源仓库：https://github.com/MicroDotaLuna/MacDock
   > 欢迎提 Issue 和 Star！
 
 ---

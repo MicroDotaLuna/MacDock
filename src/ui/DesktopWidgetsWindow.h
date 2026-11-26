@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -16,15 +17,15 @@ class CompositionHost;
 class ContextMenuWindow;
 class GraphicsDevice;
 
-// macOS 桌面级多小组件管理器（v3.1 扩充至 8 款可交互桌面组件）：
+// Windows 11 Fluent 桌面小组件管理器：
 // 1. clock    - 指针表盘 + 数字时间双显时钟
 // 2. weather  - 实时城市天气与温湿度
 // 3. calendar - 可翻月当月日历
 // 4. sysmon   - CPU / 内存实时进度监控
-// 5. note     - 桌面快捷便签（支持直接点击进入中英文/IME/粘贴实时打字编辑！）
+// 5. note     - 桌面便签（支持中英文/IME/粘贴实时编辑）
 // 6. battery  - 电池电量圆环、电源状态与预计充满所需时间
-// 7. music    - 黑胶唱片封面、同步歌词与切歌播放控制
-// 8. pomodoro - macOS 专注番茄钟（25:00 环形倒计时，点击开始/暂停/重置）
+// 7. music    - 封面/WhiteSur 应用图标、同步歌词与播放控制
+// 8. pomodoro - 25:00 专注计时器（点击开始/暂停/重置）
 class DesktopWidgetsWindow {
 public:
     struct Callbacks {
@@ -106,6 +107,12 @@ private:
     int m_monTopPx = 0;
     std::wstring m_weatherCity;
     std::wstring m_quickNote;
+
+    // 音乐小组件缓存：媒体封面与 WhiteSur 播放器图标只在来源/DPI 变化时重新上传。
+    std::wstring m_musicIconKey;
+    winrt::com_ptr<ID2D1Bitmap1> m_musicIcon;
+    uint32_t m_musicArtRevision = 0;
+    winrt::com_ptr<ID2D1Bitmap1> m_musicArt;
 
     std::vector<std::unique_ptr<WidgetInstance>> m_instances;
 };

@@ -13,7 +13,7 @@
 
 namespace {
 
-constexpr wchar_t kControlCenterClass[] = L"MacDockControlCenter";
+constexpr wchar_t kControlCenterClass[] = L"Windows DockControlCenter";
 constexpr float kPanelWidth = 348.0f;
 constexpr float kShadowPad = 14.0f;
 constexpr UINT_PTR kTimerRefresh = 501;
@@ -107,7 +107,7 @@ void ControlCenterWindow::Initialize(HINSTANCE hInst, CompositionHost& host, Gra
     RegisterClassExW(&wc);
 
     m_hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                             kControlCenterClass, L"MacDockControlCenter", WS_POPUP, 0, 0, 380, 520,
+                             kControlCenterClass, L"Windows DockControlCenter", WS_POPUP, 0, 0, 380, 520,
                              nullptr, nullptr, hInst, this);
     if (!m_hwnd) return;
 
@@ -123,6 +123,7 @@ void ControlCenterWindow::RefreshLiveValues() {
     m_battery = SystemAudio::QueryBattery();
     m_desktopIconsVisible = SystemControl::AreDesktopIconsVisible();
     SystemAudio::GetVolume(m_volume, m_muted);
+    m_outputDevices = SystemAudio::EnumerateOutputDevices();
     if (m_media) {
         m_media->RequestRefresh();
         m_mediaSnap = m_media->Snapshot();
@@ -144,9 +145,11 @@ void ControlCenterWindow::ConfigurePanelSizeAndPosition() {
         case ControlPanelMode::Display:
             m_panelH = m_display.hardwareBrightnessSupported ? 416.0f : 344.0f;
             break;
-        case ControlPanelMode::Sound:
-            m_panelH = 248.0f;
+        case ControlPanelMode::Sound: {
+            const size_t rows = std::min<size_t>(4, m_outputDevices.size());
+            m_panelH = 284.0f + static_cast<float>(rows) * 36.0f;
             break;
+        }
         case ControlPanelMode::Battery:
             m_panelH = 256.0f;
             break;
@@ -253,10 +256,9 @@ void ControlCenterWindow::RebuildZones() {
         m_zones.push_back({HitKind::MediaPlay, 0, {239.0f, 116.0f, 36.0f, 34.0f}});
         m_zones.push_back({HitKind::MediaNext, 0, {284.0f, 116.0f, 36.0f, 34.0f}});
 
-        // 3. 中上行：台前调度双宽胶囊 + 窗口红黄绿圆球 + 桌面图标圆球（1:1 对应图2中间行！）
+        // 3. 中上行：台前调度双宽胶囊 + 桌面图标圆球
         m_zones.push_back({HitKind::StageTile, 0, {14.0f, 168.0f, 158.0f, 52.0f}});
-        m_zones.push_back({HitKind::TrafficLightsOrb, 0, {184.0f, 168.0f, 70.0f, 52.0f}});
-        m_zones.push_back({HitKind::DesktopIconsOrb, 0, {264.0f, 168.0f, 70.0f, 52.0f}});
+        m_zones.push_back({HitKind::DesktopIconsOrb, 0, {184.0f, 168.0f, 70.0f, 52.0f}});
 
         // 4. 中下行：4 枚液态水晶圆钮矩阵（深色模式 / 夜览护眼 / 灵动岛 / 桌面组件）
         const float orbGap = 10.0f;
@@ -363,6 +365,11 @@ void ControlCenterWindow::RebuildZones() {
         m_zones.push_back({HitKind::MediaPrev, 0, {230.0f, 184.0f, 30.0f, 30.0f}});
         m_zones.push_back({HitKind::MediaPlay, 0, {262.0f, 184.0f, 30.0f, 30.0f}});
         m_zones.push_back({HitKind::MediaNext, 0, {294.0f, 184.0f, 30.0f, 30.0f}});
+        const size_t rows = std::min<size_t>(4, m_outputDevices.size());
+        for (size_t i = 0; i < rows; ++i) {
+            m_zones.push_back({HitKind::SoundOutputRow, static_cast<int>(i),
+                               {18.0f, 268.0f + static_cast<float>(i) * 36.0f, m_panelW - 36.0f, 32.0f}});
+        }
     } else if (m_mode == ControlPanelMode::Battery) {
         m_zones.push_back({HitKind::EditControlsBtn, 0, {14.0f, 206.0f, m_panelW - 28.0f, 34.0f}});
     }
@@ -531,7 +538,7 @@ void ControlCenterWindow::DrawMainView(ID2D1DeviceContext* ctx, float s) {
         drawMediaBtn(HitKind::MediaNext, 302.0f);
     }
 
-    // ---- 3. 中上行：台前调度胶囊 + 窗口红黄绿水晶钮 + 桌面图标水晶钮 ----
+    // ---- 3. 中上行：台前调度胶囊 + 桌面图标圆球 ----
     DrawLiquidCapsule(ctx, 14.0f * s, 168.0f * s, 158.0f * s, 52.0f * s, 26.0f * s,
                       m_state.stageManagerEnabled
                           ? whiteB.get()
@@ -551,43 +558,22 @@ void ControlCenterWindow::DrawMainView(ID2D1DeviceContext* ctx, float s) {
                        m_state.stageManagerEnabled ? darkGlyphB.get() : subB.get());
     }
 
-    // 窗口红黄绿开关胶囊圆钮
-    DrawLiquidCapsule(ctx, 184.0f * s, 168.0f * s, 70.0f * s, 52.0f * s, 24.0f * s,
-                      m_state.windowTrafficLightsEnabled
-                          ? whiteB.get()
-                          : (isHovered(HitKind::TrafficLightsOrb) ? glassHover.get() : glassFill.get()),
-                      specTop.get(), glassRim.get(), s);
-    {
-        winrt::com_ptr<ID2D1SolidColorBrush> rB, yB, gB;
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 0.37f, 0.34f, 1.0f), rB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 0.74f, 0.18f, 1.0f), yB.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(0.15f, 0.79f, 0.25f, 1.0f), gB.put());
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(206.0f * s, 185.0f * s), 4.0f * s, 4.0f * s), rB.get());
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(219.0f * s, 185.0f * s), 4.0f * s, 4.0f * s), yB.get());
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(232.0f * s, 185.0f * s), 4.0f * s, 4.0f * s), gB.get());
-        if (m_centerFmt) {
-            ctx->DrawTextW(L"窗口三色", 4, m_centerFmt.get(),
-                           D2D1::RectF(184.0f * s, 196.0f * s, 254.0f * s, 216.0f * s),
-                           m_state.windowTrafficLightsEnabled ? darkGlyphB.get() : textB.get());
-        }
-    }
-
     // 纯净桌面图标隐藏钮
-    DrawLiquidCapsule(ctx, 264.0f * s, 168.0f * s, 70.0f * s, 52.0f * s, 24.0f * s,
+    DrawLiquidCapsule(ctx, 184.0f * s, 168.0f * s, 70.0f * s, 52.0f * s, 24.0f * s,
                       !m_desktopIconsVisible
                           ? whiteB.get()
                           : (isHovered(HitKind::DesktopIconsOrb) ? glassHover.get() : glassFill.get()),
                       specTop.get(), glassRim.get(), s);
-    MacIcons::DrawDisplay(ctx, 299.0f * s, 184.0f * s, 14.5f * s,
+    MacIcons::DrawDisplay(ctx, 219.0f * s, 184.0f * s, 14.5f * s,
                           !m_desktopIconsVisible ? accentB.get() : textB.get());
     if (m_centerFmt) {
         const wchar_t* dlbl = m_desktopIconsVisible ? L"桌面图标" : L"纯净桌面";
         ctx->DrawTextW(dlbl, static_cast<UINT32>(wcslen(dlbl)), m_centerFmt.get(),
-                       D2D1::RectF(264.0f * s, 196.0f * s, 334.0f * s, 216.0f * s),
+                       D2D1::RectF(184.0f * s, 196.0f * s, 254.0f * s, 216.0f * s),
                        !m_desktopIconsVisible ? darkGlyphB.get() : textB.get());
     }
 
-    // ---- 4. 中下行：4 枚液态水晶圆球按钮（1:1 复刻图2圆形玻璃按钮组！）----
+    // ---- 4. 中下行：4 枚液态水晶圆球按钮 ----
     const float orbGap = 10.0f;
     const float orbW = (m_panelW - 28.0f - orbGap * 3.0f) / 4.0f;
     auto drawCrystalOrb = [&](int idx, HitKind hk, bool active, ID2D1Brush* activeB, const wchar_t* label) {
@@ -1297,6 +1283,27 @@ void ControlCenterWindow::DrawSoundView(ID2D1DeviceContext* ctx, float s) {
     if (m_mediaSnap.playing) MacIcons::DrawMediaPause(ctx, 277.0f * s, 199.0f * s, 15.0f * s, textB.get());
     else MacIcons::DrawMediaPlay(ctx, 277.0f * s, 199.0f * s, 15.0f * s, textB.get());
     MacIcons::DrawMediaNext(ctx, 309.0f * s, 199.0f * s, 14.0f * s, textB.get());
+
+    if (m_smallFmt) {
+        const wchar_t* hdr = L"输出设备（点击切换系统默认输出）";
+        ctx->DrawTextW(hdr, static_cast<UINT32>(wcslen(hdr)), m_smallFmt.get(),
+                       D2D1::RectF(20.0f * s, 242.0f * s, (m_panelW - 20.0f) * s, 266.0f * s), subB.get());
+    }
+    const size_t rows = std::min<size_t>(4, m_outputDevices.size());
+    for (size_t i = 0; i < rows; ++i) {
+        const auto& dev = m_outputDevices[i];
+        const float ry = 268.0f + static_cast<float>(i) * 36.0f;
+        const D2D1_RECT_F rr =
+            D2D1::RectF(18.0f * s, ry * s, (m_panelW - 18.0f) * s, (ry + 32.0f) * s);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(rr, 8.0f * s, 8.0f * s),
+                                  dev.isDefault ? accentB.get() : cardBg.get());
+        if (m_smallFmt) {
+            const std::wstring label = (dev.isDefault ? L"✓ " : L"   ") + dev.name;
+            ctx->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), m_smallFmt.get(),
+                           D2D1::RectF(rr.left + 12.0f * s, rr.top, rr.right - 12.0f * s, rr.bottom),
+                           dev.isDefault ? whiteB.get() : textB.get());
+        }
+    }
 }
 
 int ControlCenterWindow::HitTestIndex(float lx, float ly) const {
@@ -1542,12 +1549,6 @@ LRESULT ControlCenterWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
                     Redraw();
                     break;
 
-                case HitKind::TrafficLightsOrb:
-                    m_state.windowTrafficLightsEnabled = !m_state.windowTrafficLightsEnabled;
-                    if (m_callbacks.onToggleTrafficLights) m_callbacks.onToggleTrafficLights();
-                    Redraw();
-                    break;
-
                 case HitKind::DesktopIconsOrb:
                     if (m_callbacks.onToggleDesktopIcons) m_callbacks.onToggleDesktopIcons();
                     else SystemControl::ToggleDesktopIcons();
@@ -1651,6 +1652,17 @@ LRESULT ControlCenterWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
                         m_mediaSnap = m_media->Snapshot();
                     }
                     Redraw();
+                    break;
+
+                case HitKind::SoundOutputRow:
+                    if (z.index >= 0 && static_cast<size_t>(z.index) < m_outputDevices.size() &&
+                        !m_outputDevices[z.index].isDefault) {
+                        SystemAudio::SetDefaultOutputDevice(m_outputDevices[z.index].id);
+                        RefreshLiveValues();
+                        RebuildZones();
+                        Redraw();
+                        if (m_callbacks.onStatusChanged) m_callbacks.onStatusChanged();
+                    }
                     break;
 
                 case HitKind::SubMasterToggle:

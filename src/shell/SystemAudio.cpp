@@ -3,6 +3,31 @@
 #include "core/MathUtil.h"
 #include "shell/SystemAudio.h"
 
+#include <functiondiscoverykeys_devpkey.h>
+
+namespace {
+
+// 未公开的 Windows 音频策略接口，用于切换系统默认播放设备（Windows 7+）。
+class DECLSPEC_UUID("f8679f50-850a-41cf-9c72-430f290290c8") IPolicyConfig : public IUnknown {
+public:
+    virtual HRESULT STDMETHODCALLTYPE GetMixFormat(PCWSTR, WAVEFORMATEX**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDeviceFormat(PCWSTR, INT, WAVEFORMATEX**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ResetDeviceFormat(PCWSTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDeviceFormat(PCWSTR, WAVEFORMATEX*, WAVEFORMATEX*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetProcessingPeriod(PCWSTR, INT, PINT64, PINT64) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetProcessingPeriod(PCWSTR, PINT64) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetShareMode(PCWSTR, void*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetShareMode(PCWSTR, void*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPropertyValue(PCWSTR, const PROPERTYKEY&, PROPVARIANT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetPropertyValue(PCWSTR, const PROPERTYKEY&, PROPVARIANT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDefaultEndpoint(PCWSTR deviceId, ERole role) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetEndpointVisibility(PCWSTR, INT) = 0;
+};
+
+class DECLSPEC_UUID("870af99c-171d-4f9e-af0d-e63df40c2bc9") CPolicyConfigClient;
+
+}  // namespace
+
 namespace {
 
 winrt::com_ptr<IAudioEndpointVolume> OpenDefaultEndpointVolume() {
@@ -82,6 +107,71 @@ bool SystemAudio::AdjustVolume(float delta) {
     bool muted = false;
     if (!GetVolume(cur, muted)) return false;
     return SetVolume(cur + delta);
+}
+
+winrt::com_ptr<IMMDeviceEnumerator> OpenDeviceEnumerator() {
+    winrt::com_ptr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                IID_PPV_ARGS(enumerator.put())))) {
+        return nullptr;
+    }
+    return enumerator;
+}
+
+std::vector<SystemAudio::OutputDevice> SystemAudio::EnumerateOutputDevices() {
+    std::vector<OutputDevice> result;
+    auto enumerator = OpenDeviceEnumerator();
+    if (!enumerator) return result;
+
+    winrt::com_ptr<IMMDevice> defaultDevice;
+    std::wstring defaultId;
+    if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, defaultDevice.put())) &&
+        defaultDevice) {
+        LPWSTR id = nullptr;
+        if (SUCCEEDED(defaultDevice->GetId(&id)) && id) {
+            defaultId = id;
+            CoTaskMemFree(id);
+        }
+    }
+
+    winrt::com_ptr<IMMDeviceCollection> collection;
+    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, collection.put())) || !collection) return result;
+    UINT count = 0;
+    if (FAILED(collection->GetCount(&count))) return result;
+
+    for (UINT i = 0; i < count; ++i) {
+        winrt::com_ptr<IMMDevice> device;
+        if (FAILED(collection->Item(i, device.put())) || !device) continue;
+        LPWSTR rawId = nullptr;
+        if (FAILED(device->GetId(&rawId)) || !rawId) continue;
+        const std::wstring id = rawId;
+        CoTaskMemFree(rawId);
+
+        std::wstring name = id;
+        winrt::com_ptr<IPropertyStore> store;
+        if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, store.put())) && store) {
+            PROPVARIANT value{};
+            PropVariantInit(&value);
+            if (SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName, &value)) && value.vt == VT_LPWSTR &&
+                value.pwszVal) {
+                name = value.pwszVal;
+            }
+            PropVariantClear(&value);
+        }
+        result.push_back({id, name, id == defaultId});
+    }
+    return result;
+}
+
+bool SystemAudio::SetDefaultOutputDevice(const std::wstring& deviceId) {
+    if (deviceId.empty()) return false;
+    winrt::com_ptr<IPolicyConfig> policy;
+    if (FAILED(CoCreateInstance(__uuidof(CPolicyConfigClient), nullptr, CLSCTX_ALL,
+                                IID_PPV_ARGS(policy.put()))) ||
+        !policy) {
+        return false;
+    }
+    return SUCCEEDED(policy->SetDefaultEndpoint(deviceId.c_str(), eConsole));
 }
 
 bool SystemAudio::GetBrightness(HMONITOR monitor, float& outLevel) {

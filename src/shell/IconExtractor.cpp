@@ -426,6 +426,104 @@ IconBitmap IconExtractor::ExtractStock(SHSTOCKICONID siid, int desiredSizePx) {
     return FallbackAppIcon(desiredSizePx);
 }
 
+IconBitmap IconExtractor::ExtractResource(const std::wstring& modulePath, int resourceId,
+                                           int desiredSizePx) {
+    if (modulePath.empty() || resourceId <= 0) return {};
+    const std::wstring expanded = Str::ExpandEnv(modulePath);
+    wchar_t key[512]{};
+    swprintf_s(key, L"resource://%s|%d|%d", expanded.c_str(), resourceId, desiredSizePx);
+    if (IconBitmap cached = IconCache::Load(key); !cached.Empty()) return cached;
+
+    const int size = std::clamp(desiredSizePx, 16, 512);
+    HICON largeIcon = nullptr;
+    UINT extractedId = 0;
+    const UINT count = PrivateExtractIcons(expanded.c_str(), resourceId, size, size, &largeIcon,
+                                           &extractedId, 1, 0);
+    if (count == 0 || !largeIcon) {
+        if (largeIcon) DestroyIcon(largeIcon);
+        return {};
+    }
+    IconBitmap bmp = ExtractHIcon(largeIcon, size);
+    DestroyIcon(largeIcon);
+    if (!bmp.Empty()) IconCache::Save(key, bmp);
+    return bmp;
+}
+
+IconBitmap IconExtractor::ExtractFluentGlyph(wchar_t glyph, int desiredSizePx) {
+    const int size = std::clamp(desiredSizePx, 16, 512);
+    wchar_t key[64]{};
+    swprintf_s(key, L"fluent://%04X|%d", static_cast<unsigned>(glyph), size);
+    if (IconBitmap cached = IconCache::Load(key); !cached.Empty()) return cached;
+
+    winrt::com_ptr<IWICImagingFactory> wic;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(wic.put()))) ||
+        !wic) {
+        return {};
+    }
+    winrt::com_ptr<IWICBitmap> bitmap;
+    if (FAILED(wic->CreateBitmap(static_cast<UINT>(size), static_cast<UINT>(size),
+                                 GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bitmap.put())) ||
+        !bitmap) {
+        return {};
+    }
+
+    winrt::com_ptr<ID2D1Factory> d2d;
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.put())) || !d2d) return {};
+    winrt::com_ptr<ID2D1RenderTarget> target;
+    if (FAILED(d2d->CreateWicBitmapRenderTarget(bitmap.get(), D2D1::RenderTargetProperties(),
+                                                target.put())) ||
+        !target) {
+        return {};
+    }
+
+    winrt::com_ptr<IDWriteFactory> dwrite;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(dwrite.put()))) ||
+        !dwrite) {
+        return {};
+    }
+    winrt::com_ptr<IDWriteTextFormat> format;
+    if (FAILED(dwrite->CreateTextFormat(L"Segoe Fluent Icons", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                        size * 0.86f, L"", format.put())) ||
+        !format) {
+        return {};
+    }
+    format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+    winrt::com_ptr<ID2D1SolidColorBrush> brush;
+    if (FAILED(target->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), brush.put()))) return {};
+
+    target->BeginDraw();
+    target->Clear(D2D1::ColorF(0, 0, 0, 0));
+    target->DrawText(&glyph, 1, format.get(), D2D1::RectF(0.0f, 0.0f, static_cast<float>(size),
+                                                          static_cast<float>(size)),
+                     brush.get());
+    const HRESULT hr = target->EndDraw();
+    if (FAILED(hr)) return {};
+
+    winrt::com_ptr<IWICBitmapLock> lock;
+    const WICRect rect{0, 0, static_cast<int>(size), static_cast<int>(size)};
+    if (FAILED(bitmap->Lock(&rect, WICBitmapLockRead, lock.put()))) return {};
+    UINT stride = 0;
+    UINT cb = 0;
+    BYTE* data = nullptr;
+    if (FAILED(lock->GetStride(&stride)) || FAILED(lock->GetDataPointer(&cb, &data))) return {};
+
+    IconBitmap out;
+    out.width = size;
+    out.height = size;
+    out.bgra.resize(static_cast<size_t>(size) * static_cast<size_t>(size) * 4);
+    for (int y = 0; y < size; ++y) {
+        std::memcpy(out.bgra.data() + static_cast<size_t>(y) * size * 4, data + static_cast<size_t>(y) * stride,
+                    static_cast<size_t>(size) * 4);
+    }
+    if (!out.Empty()) IconCache::Save(key, out);
+    return out;
+}
+
 IconBitmap IconExtractor::ExtractForWindow(HWND hwnd, const std::wstring& exePath,
                                            const std::wstring& aumid, int desiredSizePx) {
     if (!aumid.empty()) {

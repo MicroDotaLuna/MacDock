@@ -29,7 +29,7 @@ namespace {
 constexpr int kResAppIcon = 101;
 constexpr int kResPayload = 201;
 constexpr wchar_t kVersion[] = L"3.2.0";
-constexpr wchar_t kPublisher[] = L"爱运动的Cc";
+constexpr wchar_t kPublisher[] = L"MicroDotaLuna";
 constexpr wchar_t kUninstallKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MacDock";
 constexpr wchar_t kLegacyInnoKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MacDock_is1";
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -309,10 +309,10 @@ bool ShowInstallerWizardDialog(HINSTANCE hInst, const std::wstring& installDir, 
 
     const std::wstring content =
         oldNotice +
-        L"原生 C++20 / DirectComposition 打造的 Windows macOS 桌面体验套件（开发者：爱运动的Cc）：\n"
+        L"原生 C++20 / DirectComposition 打造的 Windows macOS 桌面体验套件（开发者：MicroDotaLuna）：\n"
         L"• 1:1 毛玻璃程序坞（5 款美化主题 + macOS 原生系统图标替换 + 自由拖拽增删）与无卡顿启动台\n"
         L"• 灵动岛双形态回归（灵动胶囊 / 刘海屏 + 系统通知独占接管）+ 网易云双引擎实时同步歌词\n"
-        L"• 液态玻璃控制中心 + 无边框 3D 台前调度 + Genie 神奇最小化 + 全局窗口左上角红黄绿 + 8 款桌面组件\n\n"
+        L"• Fluent 控制中心 + 无边框 3D 台前调度 + Genie 神奇最小化 + 8 款桌面组件\n\n"
         L"安装目录：" +
         installDir;
 
@@ -327,7 +327,7 @@ bool ShowInstallerWizardDialog(HINSTANCE hInst, const std::wstring& installDir, 
         td.hInstance = hInst;
         td.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_USE_COMMAND_LINKS |
                      (ioAutoStart ? TDF_VERIFICATION_FLAG_CHECKED : 0);
-        const std::wstring winTitle = std::wstring(L"安装 MacDock v") + kVersion + L" — 爱运动的Cc";
+        const std::wstring winTitle = std::wstring(L"安装 MacDock v") + kVersion + L" — MicroDotaLuna";
         const std::wstring mainInst =
             oldVersion.empty()
                 ? (std::wstring(L"欢迎安装 MacDock v") + kVersion)
@@ -367,7 +367,7 @@ bool ShowInstallerWizardDialog(HINSTANCE hInst, const std::wstring& installDir, 
 
     // 兜底兼容模式（即使极端精简系统无 Common Controls v6 也绝不报错，使用原生 MessageBox 顺畅安装）
     const std::wstring fallbackMsg = content + L"\n\n点击「是」立即自动清理旧版并安装启动 MacDock v" + kVersion + L"！";
-    const int mb = MessageBoxW(nullptr, fallbackMsg.c_str(), L"安装 MacDock v3.1.0 — 爱运动的Cc",
+    const int mb = MessageBoxW(nullptr, fallbackMsg.c_str(), L"安装 MacDock v3.1.0 — MicroDotaLuna",
                                MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND);
     if (mb != IDYES) return false;
     outLaunchAfter = true;
@@ -464,7 +464,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
             L"（个人设置与图标排序已自动保留）。";
         ShowAutoClosePrompt(msg, L"MacDock 自动卸载旧版与升级提示", silent ? 4200 : 12000);
     } else if (!silent && !launchAfter) {
-        MessageBoxW(nullptr, L"MacDock v3.1.0（爱运动的Cc）已成功安装！可从桌面或开始菜单启动。", L"安装完成",
+        MessageBoxW(nullptr, L"MacDock v3.1.0（MicroDotaLuna）已成功安装！可从桌面或开始菜单启动。", L"安装完成",
                     MB_OK | MB_ICONINFORMATION);
     }
 
